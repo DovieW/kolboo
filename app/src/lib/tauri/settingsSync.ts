@@ -55,6 +55,7 @@ const PIPELINE_SETTING_KEYS = new Set([
 	"stt_language",
 	"stt_input_mode",
 	"stt_transcription_prompt",
+	"stt_vocabulary",
 	"stt_live_output",
 	"stt_simulated_streaming",
 	"stt_timeout_seconds",

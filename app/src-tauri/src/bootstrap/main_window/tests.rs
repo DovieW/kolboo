@@ -295,6 +295,10 @@ fn native_window_manager_integration() {
     }
     native_overlay_startup_overlap(&mut app);
     crate::commands::overlay::tests::native_hover_lifecycle(&mut app);
+    crate::pipeline::tests::native_overlay_fixture(
+        &mut app,
+        crate::overlay::native_recording::tests::native_recording_lifecycle,
+    );
     crate::sessions::quick_ask::tests::native_lazy_lifecycle(&mut app);
     window
         .set_size(tauri::Size::Physical(PhysicalSize::new(1925, 1225)))
@@ -524,12 +528,31 @@ fn native_window_manager_integration() {
 fn native_overlay_startup_overlap(app: &mut tauri::App<tauri::Wry>) {
     use crate::{commands::overlay::apply_overlay_layout, overlay::layout::WidgetLayout};
     use std::time::{Duration, Instant};
-    use tauri::{Manager, WebviewWindowBuilder};
+    use tauri::{Listener, Manager, WebviewWindowBuilder};
 
     let overlay = WebviewWindowBuilder::new(app.handle(), "overlay", Default::default())
         .visible(false)
         .build()
         .unwrap();
+    let (published, frames) = std::sync::mpsc::sync_channel(1);
+    let listener = overlay.listen(crate::events::EVENT_OVERLAY_AUDIO_LEVEL, move |event| {
+        let _ = published.try_send(event.payload().to_owned());
+    });
+    crate::overlay::publish_overlay_frame(
+        app.handle(),
+        crate::OverlayAudioLevelPayload {
+            seq: 17,
+            rms: 0.12,
+            peak: 0.5,
+            wave_seq: None,
+            mins: None,
+            maxes: None,
+        },
+    );
+    let frame = frames.recv_timeout(Duration::from_secs(2)).unwrap();
+    let frame: serde_json::Value = serde_json::from_str(&frame).unwrap();
+    assert_eq!(frame["seq"], 17);
+    overlay.unlisten(listener);
     let settings = app.store("settings.json").unwrap();
     settings.set("widget_position", serde_json::json!("bottom-center"));
     settings.set("overlay_monitor_target", serde_json::json!("main"));

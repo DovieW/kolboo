@@ -8,13 +8,13 @@ pub struct SystemEvent {
     pub details: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, JsonSchema)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct PipelineErrorPayload {
     pub message: String,
     pub request_id: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, JsonSchema)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SttPartialTranscriptPayload {
     Started { session_epoch: u64 },

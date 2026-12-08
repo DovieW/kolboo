@@ -25,6 +25,7 @@ struct StreamingTaskConfig {
     model: String,
     language: Option<String>,
     prompt: Option<String>,
+    vocabulary: Vec<String>,
     request_log_store: Option<RequestLogStore>,
 }
 
@@ -406,6 +407,7 @@ pub(super) async fn start_streaming_session(
             model: transcription_model,
             language,
             prompt,
+            vocabulary: provider.vocabulary.clone(),
             request_log_store,
         },
     ));
@@ -413,16 +415,35 @@ pub(super) async fn start_streaming_session(
     Ok(StreamingSttSession::new(audio_tx, partial_rx, task))
 }
 
+#[cfg(test)]
+#[test]
+fn vocabulary_is_only_sent_to_the_native_live_model() {
+    let terms = vec!["Example Name".into()];
+    let live = transcription_session_update("gpt-live-transcribe", None, None, &terms);
+    assert_eq!(
+        live["session"]["audio"]["input"]["transcription"]["keywords"],
+        json!(terms)
+    );
+    let old = transcription_session_update("gpt-4o-transcribe", None, None, &terms);
+    assert!(old["session"]["input_audio_transcription"]
+        .get("keywords")
+        .is_none());
+}
+
 fn transcription_session_update(
     model: &str,
     language: Option<&str>,
     prompt: Option<&str>,
+    vocabulary: &[String],
 ) -> JsonValue {
     let mut transcription = json!({ "model": model });
     if let Some(prompt) = prompt {
         transcription["prompt"] = json!(prompt);
     }
     if model == "gpt-live-transcribe" {
+        if !vocabulary.is_empty() {
+            transcription["keywords"] = json!(vocabulary);
+        }
         if let Some(language) = language {
             transcription["languages"] = json!([language]);
         }
@@ -470,11 +491,12 @@ async fn run_streaming_task(
         model,
         language,
         prompt,
+        vocabulary,
         request_log_store,
     } = config;
 
     let session_update =
-        transcription_session_update(&model, language.as_deref(), prompt.as_deref());
+        transcription_session_update(&model, language.as_deref(), prompt.as_deref(), &vocabulary);
 
     if ws_send_json_text_with_closed_handling(
         &mut ws_write,
@@ -817,7 +839,7 @@ mod tests {
     fn session_configuration_preserves_legacy_and_ga_optional_fields() {
         for model in ["gpt-live-transcribe", "gpt-4o-transcribe"] {
             for (language, prompt) in [(None, None), (Some("he"), Some("terms"))] {
-                let value = transcription_session_update(model, language, prompt);
+                let value = transcription_session_update(model, language, prompt, &[]);
                 let transcription = if model == "gpt-live-transcribe" {
                     assert_eq!(value["type"], "session.update");
                     &value["session"]["audio"]["input"]["transcription"]

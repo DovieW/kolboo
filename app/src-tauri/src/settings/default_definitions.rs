@@ -94,6 +94,7 @@ pub(crate) fn seedable_settings(
         SettingDefaultDefinition::missing_or_null("assemblyai_free_tier", json!(true)),
         SettingDefaultDefinition::missing_or_null("speechmatics_free_tier", json!(true)),
         SettingDefaultDefinition::missing_or_null("stt_transcription_prompt", json!(null)),
+        SettingDefaultDefinition::missing_or_null("stt_vocabulary", json!({"entries": [], "paid_models": []})),
         SettingDefaultDefinition::missing_or_null(
             "stt_use_managed_inference",
             json!(default_values::DEFAULT_STT_USE_MANAGED_INFERENCE),

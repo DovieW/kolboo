@@ -1691,8 +1691,39 @@ async fn state_lock_failure_after_connection_completion_cannot_trigger_a_batch_u
 /// Exercise the concrete event-forwarding path with real Wry, but synthetic
 /// provider/capture tasks. No recording device, external service or insertion.
 #[cfg(target_os = "linux")]
-pub(crate) fn native_recording_output(app: &tauri::AppHandle) {
+pub(crate) fn native_overlay_fixture(app: &mut tauri::App, exercise: impl FnOnce(&mut tauri::App)) {
     use tauri::Manager;
+    let pipeline = app.state::<SharedPipeline>().inner().clone();
+    let original_config = pipeline.config();
+    let original_capture = {
+        let mut inner = pipeline.inner.lock().unwrap();
+        assert_eq!(inner.state, PipelineState::Idle);
+        std::mem::replace(&mut inner.audio_capture, Box::new(FakeAudioCapture::new()))
+    };
+    let mut config = test_config_for_transcription();
+    config.llm_config.enabled = false;
+    config.ocr_config.rewrite_mode = "manual".into();
+    pipeline.update_config(config).unwrap();
+    pipeline.inject_stt_provider_for_tests(
+        MOCK_PROVIDER,
+        None,
+        None,
+        Arc::new(MockSttProvider::new("GTK overlay test")),
+    );
+    exercise(app);
+    pipeline.force_reset();
+    pipeline.inner.lock().unwrap().audio_capture = original_capture;
+    pipeline.update_config(original_config).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn publish_native_overlay_test_phase(pipeline: &SharedPipeline, phase: PipelineState) {
+    pipeline.inner.lock().unwrap().publish_phase(phase);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn native_recording_output(app: &tauri::AppHandle) {
+    use tauri::{Listener, Manager};
     use tauri_plugin_store::StoreExt;
     let pipeline = app.state::<SharedPipeline>();
     let original_config = pipeline.config();
@@ -1707,6 +1738,7 @@ pub(crate) fn native_recording_output(app: &tauri::AppHandle) {
         "quick_replace_enabled",
         "quick_ask_enabled",
         "clipboard_privacy_mode",
+        "sound_enabled",
     ];
     let previous: Vec<_> = settings.iter().map(|key| store.get(*key)).collect();
     store.set("output_mode", serde_json::json!("clipboard"));
@@ -1722,30 +1754,58 @@ pub(crate) fn native_recording_output(app: &tauri::AppHandle) {
         None,
         Arc::new(MockSttProvider::new("Synthetic native output")),
     );
-    let state = app.state::<crate::state::AppState>();
-    crate::core::recording::start_recording(
-        app,
-        &state,
-        false,
-        crate::audio::AudioCue::Kolboo,
-        &None,
-        crate::core::recording::PlayingAudioHandling::None,
-        "native fixture",
-    );
+    use crate::settings::HotkeyAction;
+    use crate::shortcuts::handle_hotkey_action_event;
+    handle_hotkey_action_event(app, HotkeyAction::StopAndSend, true);
+    handle_hotkey_action_event(app, HotkeyAction::StopAndSend, false);
+    assert_eq!(pipeline.state(), PipelineState::Idle);
+    handle_hotkey_action_event(app, HotkeyAction::Hold, true);
+    handle_hotkey_action_event(app, HotkeyAction::StopAndSend, true);
+    handle_hotkey_action_event(app, HotkeyAction::StopAndSend, false);
     assert_eq!(pipeline.state(), PipelineState::Recording);
+    crate::shortcuts::cancel_pipeline_session(app, "native fixture");
+    assert_eq!(pipeline.state(), PipelineState::Idle);
+    let (published, frames) = std::sync::mpsc::sync_channel(1);
+    let listener = app.listen(crate::events::EVENT_OVERLAY_AUDIO_LEVEL, move |event| {
+        let _ = published.try_send(event.payload().to_owned());
+    });
+    crate::overlay::spawn_overlay_waveform_publisher(app);
+    handle_hotkey_action_event(app, HotkeyAction::Toggle, true);
+    handle_hotkey_action_event(app, HotkeyAction::Toggle, false);
+    assert_eq!(pipeline.state(), PipelineState::Recording);
+    let frame = frames.recv_timeout(Duration::from_secs(2)).unwrap();
+    let frame: serde_json::Value = serde_json::from_str(&frame).unwrap();
+    assert!(frame["seq"].as_u64().is_some());
+    assert!(frame["mins"].is_array());
+    pipeline
+        .waveform_meter
+        .set_from_samples_for_tests(&[0.0, -0.25, 0.5], 1);
+    pipeline.level_meter.set_for_tests(0.25, 0.5);
+    let expected_seq = pipeline.audio_level_snapshot_fast().seq;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let frame = frames
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .unwrap();
+        let frame: serde_json::Value = serde_json::from_str(&frame).unwrap();
+        if frame["seq"] == expected_seq {
+            assert_eq!(frame["peak"], 0.5);
+            assert_eq!(
+                frame["wave_seq"],
+                pipeline.audio_waveform_snapshot_fast().seq
+            );
+            break;
+        }
+    }
+    app.unlisten(listener);
     let request_id = app
         .state::<crate::request_log::RequestLogStore>()
         .with_current(|log| log.id.clone())
         .unwrap();
-    crate::stop_recording(
-        app,
-        &state,
-        false,
-        crate::audio::AudioCue::Kolboo,
-        &None,
-        crate::core::recording::PlayingAudioHandling::None,
-        "native fixture",
-    );
+    handle_hotkey_action_event(app, HotkeyAction::StopAndSend, false);
+    assert_eq!(pipeline.state(), PipelineState::Recording);
+    handle_hotkey_action_event(app, HotkeyAction::StopAndSend, true);
+    handle_hotkey_action_event(app, HotkeyAction::StopAndSend, false);
     let history = app.state::<crate::history::HistoryStorage>();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -3131,10 +3191,21 @@ fn pipeline_can_start_and_stop_without_cpal() {
     let waveform_handle = fake.shared_waveform_meter();
 
     let p = SharedPipeline::new_for_tests(config, Box::new(fake));
+    let (mut presentation, presentation_levels, _) = p.presentation_sources();
 
     assert_eq!(p.try_state(), Some(PipelineState::Idle));
+    assert_eq!(presentation.borrow_and_update().state, PipelineState::Idle);
     p.start_recording().expect("start recording should succeed");
     assert_eq!(p.try_state(), Some(PipelineState::Recording));
+    assert!(presentation.has_changed().unwrap());
+    let first_capture = *presentation.borrow_and_update();
+    assert_eq!(first_capture.state, PipelineState::Recording);
+    assert_eq!(Some(first_capture.session_epoch), p.session_epoch());
+    {
+        let mut inner = p.inner.lock().unwrap();
+        inner.transition_to(PipelineState::Recording, "same presentation phase");
+        assert!(!presentation.has_changed().unwrap());
+    }
 
     // Simulate realtime meter updates without needing an actual CPAL callback.
     let s0 = p.audio_level_snapshot_fast();
@@ -3143,6 +3214,7 @@ fn pipeline_can_start_and_stop_without_cpal() {
     assert!(s1.seq > s0.seq);
     assert!((s1.rms - 0.25).abs() < 1e-6);
     assert!((s1.peak - 0.5).abs() < 1e-6);
+    assert_eq!(presentation_levels.snapshot().seq, s1.seq);
 
     // Same idea for the waveform meter: simulate samples without needing CPAL.
     let w0 = p.audio_waveform_snapshot_fast();
@@ -3153,8 +3225,13 @@ fn pipeline_can_start_and_stop_without_cpal() {
     let wav = p.stop_recording().expect("stop recording should succeed");
     assert_eq!(wav, vec![1, 2, 3]);
     assert_eq!(p.try_state(), Some(PipelineState::Idle));
+    assert_eq!(presentation.borrow_and_update().state, PipelineState::Idle);
 
     p.start_recording().unwrap();
+    assert_ne!(
+        presentation.borrow().session_epoch,
+        first_capture.session_epoch
+    );
     let (before, after) = p.stop_recording_before_after().unwrap();
     assert_eq!(before, vec![9]);
     assert_eq!(after, vec![8]);
@@ -3168,8 +3245,10 @@ fn pipeline_can_start_and_stop_without_cpal() {
 fn start_recording_failure_transitions_pipeline_to_error() {
     let config = test_config_with_max_recording_bytes();
     let pipeline = SharedPipeline::new_for_tests(config, Box::new(FailingStartAudioCapture::new()));
+    let (presentation, _, _) = pipeline.presentation_sources();
 
     let result = pipeline.start_recording();
+    assert_eq!(presentation.borrow().state, PipelineState::Error);
 
     assert!(matches!(
         result,

@@ -216,6 +216,23 @@ support remains available.
 
 ---
 
+### Custom vocabulary
+
+In **Settings → AI → Transcribe → Custom vocabulary**, add names, acronyms, or
+phrases. Each entry can be shared across supported models or used only with the
+selected model. The provider receives the applicable terms as recognition hints,
+not guaranteed corrections. Model-specific terms take priority when a provider's
+request limit is reached. The separate transcription prompt is unchanged.
+
+This works with OpenAI GPT Transcribe and GPT Live Transcribe; the supported
+AssemblyAI Universal models (including the supported realtime variants);
+Deepgram Nova-3, Nova-2, Nova, Enhanced, and Base; ElevenLabs Scribe v2 via its
+realtime API; and Speechmatics Standard and Enhanced. ElevenLabs and
+AssemblyAI prerecorded models require enabling their paid vocabulary add-on for
+each model. Managed routes and models without a supported native vocabulary
+field don't use the list. Saved terms stay on this device and are excluded from
+settings exports and sync.
+
 ## Language Models (LLM)
 
 ### `cerebras` (Cerebras)
@@ -326,8 +343,9 @@ settings are unchanged, and no additional screen capture is enabled on upgrade.
 
 ## Quick Ask answers and tray controls
 
-Quick Ask displays genuine incremental answer text with Markdown and automatic
-text direction. OpenAI, Anthropic, Gemini, Cohere, Groq, Cerebras, Fireworks,
+Quick Ask displays incremental answers. Windows and macOS render Markdown;
+Linux uses a native GTK panel with selectable plain text and a Copy button.
+OpenAI, Anthropic, Gemini, Cohere, Groq, Cerebras, Fireworks,
 Ollama and OpenAI-compatible custom endpoints use their own streaming protocols.
 Custom endpoints must support Chat Completions streaming; a rejected or interrupted
 stream is not silently resent as a paid batch request. Partial answers remain

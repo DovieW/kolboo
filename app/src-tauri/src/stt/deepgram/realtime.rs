@@ -173,6 +173,7 @@ pub(super) fn streaming_ws_url(
         url.query_pairs_mut().append_pair("language", language);
     }
 
+    provider.append_vocabulary(&mut url);
     Ok(url.to_string())
 }
 
@@ -226,7 +227,7 @@ pub(super) async fn start_streaming_session(
     if let Some(store) = &request_log_store {
         let request_json = json!({
             "provider": "deepgram",
-            "endpoint": ws_url,
+            "endpoint": ws_url.split('?').next(),
             "content_type": "websocket-binary-streaming",
             "mode": "concurrent",
             "fields": {
@@ -525,6 +526,17 @@ mod contract;
 mod tests {
     use super::*;
     use crate::stt::SttProvider;
+
+    #[test]
+    fn vocabulary_uses_nova_3_keyterm_not_legacy_keywords() {
+        let provider = DeepgramSttProvider::new("test".into(), Some("nova-3".into()), None)
+            .with_vocabulary(vec!["A&B Labs".into()]);
+        let url = Url::parse(&streaming_ws_url(&provider, 16000).unwrap()).unwrap();
+        assert!(url
+            .query_pairs()
+            .any(|(key, value)| key == "keyterm" && value == "A&B Labs"));
+        assert!(!url.query_pairs().any(|(key, _)| key == "keywords"));
+    }
 
     #[test]
     fn streaming_ws_url_default() {

@@ -44,6 +44,7 @@ impl SttProvider for IvritAiSttProvider {
             // Selecting this Hebrew-only model determines its language. Never
             // forward an inherited multilingual-model hint or an old snapshot.
             Some("he"),
+            &[],
             None,
             |request| {
                 openai_compat::with_managed_selection(

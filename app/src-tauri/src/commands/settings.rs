@@ -166,6 +166,7 @@ pub async fn register_shortcuts(app: AppHandle) -> CommandResult<()> {
 fn hotkey_action_label(action: HotkeyAction) -> &'static str {
     match action {
         HotkeyAction::Toggle => "Toggle",
+        HotkeyAction::StopAndSend => "StopAndSend",
         HotkeyAction::Hold => "Hold",
         HotkeyAction::PasteLast => "PasteLast",
         HotkeyAction::Retry => "Retry",
@@ -188,6 +189,19 @@ mod hotkey_action_tests {
         validate_hotkey_shortcut_cards(std::slice::from_ref(&card)).unwrap();
         let patch = build_hotkey_shortcuts_patch(std::slice::from_ref(&card)).unwrap();
         assert_eq!(patch["hotkey_shortcuts"][0]["type"], "show_window");
+        assert!(patch["toggle_hotkey"].is_null());
+    }
+
+    #[test]
+    fn stop_and_send_cards_round_trip_and_do_not_bind_toggle() {
+        let card: HotkeyShortcutCard = serde_json::from_value(serde_json::json!({
+            "id": "send", "type": "stop_and_send", "hotkey": { "modifiers": [], "key": "F4" }
+        }))
+        .unwrap();
+        assert_eq!(hotkey_action_label(card.kind), "StopAndSend");
+        validate_hotkey_shortcut_cards(std::slice::from_ref(&card)).unwrap();
+        let patch = build_hotkey_shortcuts_patch(&[card]).unwrap();
+        assert_eq!(patch["hotkey_shortcuts"][0]["type"], "stop_and_send");
         assert!(patch["toggle_hotkey"].is_null());
     }
 }

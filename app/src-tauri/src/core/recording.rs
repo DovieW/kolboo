@@ -83,6 +83,28 @@ pub(crate) fn start_recording(
     playing_audio_handling: PlayingAudioHandling,
     source: &str,
 ) {
+    start_recording_with_origin(
+        app,
+        state,
+        sound_enabled,
+        audio_cue,
+        audio_mute_manager,
+        playing_audio_handling,
+        (source, false),
+    );
+}
+
+#[cfg(desktop)]
+pub(crate) fn start_recording_with_origin(
+    app: &AppHandle,
+    state: &AppState,
+    sound_enabled: bool,
+    audio_cue: audio::AudioCue,
+    audio_mute_manager: &Option<tauri::State<'_, AudioMuteManager>>,
+    playing_audio_handling: PlayingAudioHandling,
+    trigger: (&str, bool),
+) {
+    let (source, toggled) = trigger;
     // Log current pipeline state before attempting to start
     let current_state = app
         .try_state::<pipeline::SharedPipeline>()
@@ -209,6 +231,13 @@ pub(crate) fn start_recording(
             }
             return;
         }
+
+        let epoch = toggled.then(|| pipeline.session_epoch()).flatten();
+        state
+            .toggle_recording_epoch
+            .lock()
+            .into_iter()
+            .for_each(|mut slot| *slot = epoch);
 
         // Begin an OCR session tied to this request id so OCR can survive internal
         // pipeline transitions (e.g. reset-to-idle) and still be consumable later.

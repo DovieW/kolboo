@@ -178,6 +178,12 @@ diagnostics runtime-config retries; early React errors still use the normal
 scrubbed handler if reporting initializes. This changes startup dependencies,
 not microphone ownership or the user's reporting settings.
 
+The recording waveform now waits on the engine's typed phase updates rather
+than periodically checking the pipeline through the window runtime. It samples
+the existing meters only during capture and drops samples from a superseded
+recording. The current overlay still uses a webview; this change alone does not
+remove WebKit or WebView2 from tray-only startup.
+
 While capture is open, successful enqueues wake the sample worker directly;
 shutdown wakes it for the final drain. The VAD worker waits for samples or
 channel closure. Neither worker needs an empty-queue timer. The independent

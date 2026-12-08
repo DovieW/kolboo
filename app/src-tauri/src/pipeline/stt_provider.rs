@@ -45,6 +45,14 @@ pub(crate) fn create_cloud_stt_provider(
     client: Client,
     params: SttProviderParams,
 ) -> Result<Arc<dyn SttProvider>, PipelineError> {
+    create_cloud_stt_provider_with_vocabulary(client, params, Vec::new())
+}
+
+pub(super) fn create_cloud_stt_provider_with_vocabulary(
+    client: Client,
+    params: SttProviderParams,
+    vocabulary: Vec<String>,
+) -> Result<Arc<dyn SttProvider>, PipelineError> {
     let SttProviderParams {
         provider_id,
         model,
@@ -99,6 +107,7 @@ pub(crate) fn create_cloud_stt_provider(
             proxy_settings,
             managed_gateway_url,
             transcription_prompt,
+            vocabulary,
             request_log_store,
         });
 

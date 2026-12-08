@@ -117,7 +117,7 @@ fn monitor_contains_point(monitor: &Monitor, x: i32, y: i32) -> bool {
 }
 
 #[cfg(all(desktop, target_os = "windows"))]
-fn find_monitor_by_point(window: &tauri::WebviewWindow, x: i32, y: i32) -> Option<Monitor> {
+fn find_monitor_by_point(window: &tauri::Window, x: i32, y: i32) -> Option<Monitor> {
     window.available_monitors().ok().and_then(|monitors| {
         monitors
             .into_iter()
@@ -163,7 +163,17 @@ fn get_foreground_window_center_px() -> Option<(i32, i32)> {
 }
 
 #[cfg(desktop)]
-fn resolve_target_monitor(window: &tauri::WebviewWindow, app: &AppHandle) -> Option<Monitor> {
+fn managed_window(app: &AppHandle, label: &str) -> Option<tauri::Window> {
+    #[cfg(target_os = "linux")]
+    return app.get_window(label);
+
+    #[cfg(not(target_os = "linux"))]
+    app.get_webview_window(label)
+        .map(|window| window.as_ref().window())
+}
+
+#[cfg(desktop)]
+fn resolve_target_monitor(window: &tauri::Window, app: &AppHandle) -> Option<Monitor> {
     let target = get_overlay_monitor_target(app);
 
     // Primary intent: honor requested target.
@@ -309,7 +319,7 @@ fn apply_overlay_layout_at_anchor(
     anchor: WidgetAnchor,
     force: bool,
 ) -> CommandResult<()> {
-    let Some(window) = app.get_webview_window("overlay") else {
+    let Some(window) = managed_window(app, "overlay") else {
         return Err("Overlay window not found".to_string().into());
     };
 
@@ -389,6 +399,11 @@ fn apply_overlay_layout_at_anchor(
 pub fn show_overlay_with_reset_if_not_always(app: &AppHandle) -> CommandResult<()> {
     let overlay_mode: String =
         get_setting_from_store(app, "overlay_mode", "recording_only".to_string());
+
+    #[cfg(target_os = "linux")]
+    if crate::overlay::native_recording::installed(app) {
+        return crate::overlay::native_recording::refresh(app).map_err(window_command_error);
+    }
 
     if let Some(window) = app.get_webview_window("overlay") {
         // Bump the epoch so any previously-scheduled delayed hides know they are outdated.
@@ -509,6 +524,11 @@ pub async fn show_overlay(app: AppHandle) -> CommandResult<()> {
 
 #[tauri::command]
 pub async fn hide_overlay(app: AppHandle) -> CommandResult<()> {
+    #[cfg(target_os = "linux")]
+    if crate::overlay::native_recording::installed(&app) {
+        return crate::overlay::native_recording::refresh(&app).map_err(window_command_error);
+    }
+
     if let Some(window) = app.get_webview_window("overlay") {
         #[cfg(desktop)]
         let overlay_mode: String =
@@ -643,6 +663,57 @@ pub async fn quick_ask_frontend_ready(
 
 #[tauri::command]
 pub async fn show_overlay_hover(app: AppHandle) -> CommandResult<()> {
+    #[cfg(target_os = "linux")]
+    {
+        // Compositor queries can block. Keep them off both the UI thread and
+        // the async workers that own capture and transcription.
+        tauri::async_runtime::spawn_blocking(move || show_native_hover(&app))
+            .await
+            .map_err(window_command_error)?
+    }
+    #[cfg(not(target_os = "linux"))]
+    show_webview_hover(&app)
+}
+
+#[cfg(target_os = "linux")]
+fn show_native_hover(app: &AppHandle) -> CommandResult<()> {
+    use crate::overlay::native_hover;
+
+    let state = app.state::<AppState>();
+    let _hover_guard = lock_hover_lifecycle(&state);
+    state.overlay_hover_epoch.fetch_add(1, Ordering::SeqCst);
+    if state.overlay_hover_requested.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let Some(overlay) = managed_window(app, "overlay") else {
+        return Err("Overlay window not found".into());
+    };
+    if !overlay.is_visible().map_err(window_command_error)? {
+        return Ok(());
+    }
+
+    let config = app.state::<pipeline::SharedPipeline>().config();
+    let Some(mut menu) = pipeline::resolve_profile_for_foreground_app(&config)
+        .0
+        .and_then(|profile| native_hover::PresetMenu::for_profile(&config.llm_config, &profile))
+    else {
+        return Ok(());
+    };
+    menu.add_descriptions(&get_setting_from_store(
+        app,
+        "rewrite_program_prompt_profiles",
+        Vec::<crate::settings::RewriteProgramPromptProfile>::new(),
+    ));
+    let (rect, native_scale) = hover_panel_layout(&overlay, app)?;
+    let handle = app.clone();
+    app.run_on_main_thread(move || native_hover::show(handle, menu, rect, native_scale))
+        .map_err(window_command_error)?;
+    state.overlay_hover_requested.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[cfg(any(test, not(target_os = "linux")))]
+fn show_webview_hover(app: &AppHandle) -> CommandResult<()> {
     let state = app.state::<AppState>();
     let _hover_guard = lock_hover_lifecycle(&state);
     app.state::<AppState>()
@@ -659,8 +730,8 @@ pub async fn show_overlay_hover(app: AppHandle) -> CommandResult<()> {
     {
         return Ok(());
     }
-    crate::overlay::ensure_hover_window(&app).map_err(|error| error.to_string())?;
-    show_ready_hover(&app)
+    crate::overlay::ensure_hover_window(app).map_err(|error| error.to_string())?;
+    show_ready_hover(app)
 }
 
 // Caller owns the worker-only lifecycle lock for the entire native transaction.
@@ -674,7 +745,7 @@ fn show_ready_hover(app: &AppHandle) -> CommandResult<()> {
     {
         return Ok(());
     }
-    let Some(overlay) = app.get_webview_window("overlay") else {
+    let Some(overlay) = managed_window(app, "overlay") else {
         return Err("Overlay window not found".to_string().into());
     };
     if overlay.is_visible().ok() != Some(true) {
@@ -684,25 +755,7 @@ fn show_ready_hover(app: &AppHandle) -> CommandResult<()> {
         return Err("Overlay hover window not found".to_string().into());
     };
 
-    let overlay_pos = overlay.outer_position().map_err(window_command_error)?;
-    let overlay_size = overlay.outer_size().map_err(window_command_error)?;
-    let monitor =
-        hover_target_monitor(&overlay, app).ok_or("No monitor found for overlay hover")?;
-    let (_native_scale, layout_scale) = overlay_display_scale(app, &monitor);
-    let widget_rect = PhysicalRect::new(
-        overlay_pos.x,
-        overlay_pos.y,
-        overlay_size.width,
-        overlay_size.height,
-    );
-    let rect = layout::adjacent_panel_rect(
-        monitor_work_area(&monitor),
-        widget_rect,
-        LogicalSize::new(320.0, 220.0),
-        layout_scale,
-        10.0,
-        12.0,
-    );
+    let (rect, _) = hover_panel_layout(&overlay, app)?;
 
     hover
         .set_size(tauri::Size::Physical(tauri::PhysicalSize {
@@ -726,7 +779,26 @@ fn show_ready_hover(app: &AppHandle) -> CommandResult<()> {
     Ok(())
 }
 
-fn hover_target_monitor(overlay: &tauri::WebviewWindow, app: &AppHandle) -> Option<Monitor> {
+fn hover_panel_layout(
+    overlay: &tauri::Window,
+    app: &AppHandle,
+) -> CommandResult<(PhysicalRect, f64)> {
+    let pos = overlay.outer_position().map_err(window_command_error)?;
+    let size = overlay.outer_size().map_err(window_command_error)?;
+    let monitor = hover_target_monitor(overlay, app).ok_or("No monitor found for overlay hover")?;
+    let (native_scale, layout_scale) = overlay_display_scale(app, &monitor);
+    let rect = layout::adjacent_panel_rect(
+        monitor_work_area(&monitor),
+        PhysicalRect::new(pos.x, pos.y, size.width, size.height),
+        LogicalSize::new(320.0, 220.0),
+        layout_scale,
+        10.0,
+        12.0,
+    );
+    Ok((rect, native_scale))
+}
+
+fn hover_target_monitor(overlay: &tauri::Window, app: &AppHandle) -> Option<Monitor> {
     overlay
         .current_monitor()
         .ok()
@@ -737,7 +809,7 @@ fn hover_target_monitor(overlay: &tauri::WebviewWindow, app: &AppHandle) -> Opti
 // Native setters may acknowledge queued work even after a page is destroyed.
 // Keep error translation independent of an individual setter's delivery timing;
 // all hover native failures retain the same renderer-facing command contract.
-fn window_command_error(error: tauri::Error) -> crate::commands::CommandError {
+pub(crate) fn window_command_error(error: tauri::Error) -> crate::commands::CommandError {
     error.to_string().into()
 }
 
@@ -756,12 +828,20 @@ fn lock_hover_lifecycle(state: &AppState) -> std::sync::MutexGuard<'_, ()> {
 }
 
 fn hide_hover_window(app: &AppHandle) -> CommandResult<()> {
-    app.state::<AppState>()
+    let was_requested = app
+        .state::<AppState>()
         .overlay_hover_requested
-        .store(false, Ordering::SeqCst);
+        .swap(false, Ordering::SeqCst);
     app.state::<AppState>()
         .overlay_hover_epoch
         .fetch_add(1, Ordering::SeqCst);
+    #[cfg(target_os = "linux")]
+    if was_requested {
+        app.run_on_main_thread(crate::overlay::native_hover::hide)
+            .map_err(window_command_error)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = was_requested;
     if let Some(window) = app.get_webview_window("overlay_hover") {
         let _ = window.emit(events::EVENT_OVERLAY_HOVER_VISIBILITY_CHANGED, false);
         window.hide().map_err(window_command_error)?;
@@ -772,6 +852,11 @@ fn hide_hover_window(app: &AppHandle) -> CommandResult<()> {
 
 #[tauri::command]
 pub async fn schedule_hide_overlay_hover(app: AppHandle, delay_ms: u64) -> CommandResult<()> {
+    schedule_hover_hide(&app, delay_ms);
+    Ok(())
+}
+
+pub(crate) fn schedule_hover_hide(app: &AppHandle, delay_ms: u64) {
     let expected_epoch = app
         .state::<AppState>()
         .overlay_hover_epoch
@@ -802,13 +887,16 @@ pub async fn schedule_hide_overlay_hover(app: AppHandle, delay_ms: u64) -> Comma
 
         let _ = hide_hover_window(&app_clone);
     });
-
-    Ok(())
 }
 
 /// Set overlay mode: "always", "never", or "recording_only"
 #[tauri::command]
 pub async fn set_overlay_mode(app: AppHandle, mode: String) -> CommandResult<()> {
+    #[cfg(target_os = "linux")]
+    if crate::overlay::native_recording::installed(&app) {
+        return crate::overlay::native_recording::set_mode(&app, &mode);
+    }
+
     if let Some(window) = app.get_webview_window("overlay") {
         match mode.as_str() {
             "always" => {
@@ -946,7 +1034,7 @@ pub async fn set_widget_position(app: AppHandle, position: String) -> CommandRes
 /// so it doesn't block interaction with the rest of the screen.
 #[cfg(desktop)]
 pub fn position_quick_ask_to_target_monitor(app: &AppHandle) -> CommandResult<()> {
-    let Some(win) = app.get_webview_window("quick_ask") else {
+    let Some(win) = managed_window(app, "quick_ask") else {
         return Err("Quick Ask window not found".to_string().into());
     };
 

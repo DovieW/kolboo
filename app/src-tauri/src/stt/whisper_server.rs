@@ -186,6 +186,7 @@ impl SttProvider for WhisperServerSttProvider {
             &self.model,
             prompt.as_deref(),
             language,
+            &[],
             self.request_log_store.as_ref(),
             |rb| match &self.api_key {
                 Some(key) => rb.bearer_auth(key),

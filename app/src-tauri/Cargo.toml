@@ -33,12 +33,12 @@ local-whisper-cuda = ["local-whisper", "whisper-rs/cuda"]
 # Cargo's default caret ranges can drift and cause `tauri build` to reject
 # mismatched Rust and JavaScript packages.
 tauri-build = { version = "~2.7.6", features = [] }
-serde_json = "1.0.151"
+serde_json = "1.0.157"
 base64 = "0.22"
-url = "2.5.8"
+url = "2.5.9"
 
 [dependencies]
-url = "2.5.8"
+url = "2.5.9"
 tempfile = "3"
 flate2 = "1"
 tar = "0.4"
@@ -64,7 +64,7 @@ tauri-plugin-cli = "~2.4.1"
 # has not moved with it.
 tauri-plugin-dialog = "~2.7.2"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json = "1.0.157"
 serde_urlencoded = "0.7.1"
 log = "0.4.33"
 schemars = { version = "0.8.22", features = ["derive", "chrono"] }
@@ -187,6 +187,8 @@ tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", rev = "a3122e
 keyring = { version = "3", features = ["apple-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# WindowBuilder creates a GTK window without attaching WebKit.
+tauri = { version = "~2.12.7", default-features = false, features = ["unstable"] }
 # ashpd's RemoteDesktop response type imports ScreenCast's Stream type; enabling
 # that feature does not request screen sharing (we select keyboard input only).
 ashpd = { version = "0.13.13", default-features = false, features = ["global_shortcuts", "remote_desktop", "screencast", "tokio"] }

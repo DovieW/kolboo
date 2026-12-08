@@ -363,11 +363,48 @@ pub(crate) fn native_cancel(app: &AppHandle) {
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn a_failed_native_repaint_releases_the_slot_without_losing_the_answer() {
+    let sessions = QuickAskSessions::default();
+    let owner = sessions.begin("native-dispatch".into(), None);
+    sessions.1.lock().unwrap().repaint_pending = true;
+    let before = sessions.snapshot().unwrap().revision;
+    finish_native_repaint_dispatch(&sessions, Ok(()));
+    assert!(sessions.1.lock().unwrap().repaint_pending);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _surface = sessions.1.lock().unwrap();
+        panic!("synthetic interrupted repaint bookkeeping");
+    }));
+    finish_native_repaint_dispatch(
+        &sessions,
+        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into()),
+    );
+    assert!(
+        !sessions
+            .1
+            .lock()
+            .err()
+            .unwrap()
+            .into_inner()
+            .repaint_pending
+    );
+    assert_eq!(sessions.snapshot().unwrap().revision, before);
+    assert!(owner.current());
+}
+
+#[cfg(target_os = "linux")]
 #[allow(deprecated)] // Isolated native runner pumps real GUI work; no default-test sleeps.
 pub(crate) fn native_lazy_lifecycle(app: &mut tauri::App) {
+    use crate::overlay::native_quick_ask::tests::{
+        close_displayed_answer, copy_displayed_answer, observed, reject_destroyed_window, send_key,
+    };
+    use gtk::prelude::*;
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
+    use tauri::Emitter;
+    use tauri_plugin_store::StoreExt;
 
+    #[track_caller]
     fn pump(app: &mut tauri::App, predicate: impl Fn(&tauri::App) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(8);
         while !predicate(app) {
@@ -391,7 +428,7 @@ pub(crate) fn native_lazy_lifecycle(app: &mut tauri::App) {
     }
     recording_started(app.handle());
     pump(app, |app| {
-        app.get_webview_window(QUICK_ASK_WINDOW_LABEL).is_none()
+        presentation_window(app.handle()).is_none()
             && settled(app)
             && !app
                 .state::<crate::state::AppState>()
@@ -399,6 +436,34 @@ pub(crate) fn native_lazy_lifecycle(app: &mut tauri::App) {
                 .load(Ordering::SeqCst)
     });
     let initial_revision = app.state::<QuickAskSessions>().snapshot().unwrap().revision;
+    let handle = app.handle().clone();
+    let refresh_handle = handle.clone();
+    std::thread::spawn(move || {
+        // Deliberately leave the GTK loop unpumped until the second update
+        // arrives, so it must coalesce with the already queued repaint.
+        refresh_native(&refresh_handle);
+        refresh_native(&refresh_handle);
+    })
+    .join()
+    .unwrap();
+    assert!(
+        handle
+            .state::<QuickAskSessions>()
+            .1
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .repaint_pending
+    );
+    pump(app, |_| {
+        !handle
+            .state::<QuickAskSessions>()
+            .1
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .repaint_pending
+    });
+    let settings = handle.store("settings.json").unwrap();
+    settings.set("quick_ask_dismiss_mode", json!("manual"));
     app.state::<QuickAskSessions>()
         .1
         .lock()
@@ -437,13 +502,14 @@ pub(crate) fn native_lazy_lifecycle(app: &mut tauri::App) {
     );
     pump(app, |_| registered.try_recv().is_ok());
     assert!(
-        app.get_webview_window(QUICK_ASK_WINDOW_LABEL).is_some(),
-        "barrier follows real Wry registration"
+        presentation_window(app.handle()).is_some(),
+        "barrier follows real native window registration"
     );
     assert!(app
         .state::<crate::state::AppState>()
         .quick_ask_window_creating
         .load(Ordering::SeqCst));
+    assert!(crate::overlay::ensure_quick_ask_window(app.handle()).is_err());
     cancel_quick_ask(app.handle().clone(), "native-cold-old".into(), Some(true));
     assert!(!old.current());
     let answer = app
@@ -471,9 +537,34 @@ pub(crate) fn native_lazy_lifecycle(app: &mut tauri::App) {
     );
     drop(answer);
     resume.send(()).unwrap();
-    pump(app, settled);
+    pump(app, |app| {
+        settled(app)
+            && presentation_window(app.handle()).is_some_and(|window| window.is_visible().unwrap())
+    });
+    assert!(app.get_webview_window(QUICK_ASK_WINDOW_LABEL).is_none());
+    assert_eq!(
+        observed().unwrap(),
+        (
+            "Synthetic question".into(),
+            "Answer".into(),
+            "Synthetic answer".into(),
+            true
+        )
+    );
+    assert_eq!(copy_displayed_answer().as_deref(), Some("Synthetic answer"));
+    crate::overlay::native_quick_ask::render(&crate::QuickAskStatePayload {
+        revision: initial_revision,
+        started: None,
+        partial: None,
+        answer: None,
+    });
+    assert_eq!(
+        observed().unwrap().2,
+        "Synthetic answer",
+        "a stale repaint may not clear a newer answer"
+    );
     assert!(
-        app.get_webview_window(QUICK_ASK_WINDOW_LABEL)
+        presentation_window(app.handle())
             .unwrap()
             .is_visible()
             .unwrap(),
@@ -492,10 +583,10 @@ pub(crate) fn native_lazy_lifecycle(app: &mut tauri::App) {
         replay.answer.is_some(),
         "fast completion survives cold renderer startup"
     );
-    let handle = app.handle().clone();
+    let window_worker = app.handle().clone();
     let (sent, received) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
-        let window = crate::overlay::ensure_quick_ask_window(&handle).unwrap();
+        let window = crate::overlay::ensure_quick_ask_window(&window_worker).unwrap();
         sent.send(window.label().to_string()).unwrap();
     });
     pump(app, |_| worker.is_finished());
@@ -509,13 +600,12 @@ pub(crate) fn native_lazy_lifecycle(app: &mut tauri::App) {
         .begin("native-pending".into(), None);
     complete_presentation(
         app.handle(),
-        app.get_webview_window(QUICK_ASK_WINDOW_LABEL),
+        presentation_window(app.handle()),
         false,
         Some("native-lazy"),
     );
     assert!(pending.current());
-    assert!(app
-        .get_webview_window(QUICK_ASK_WINDOW_LABEL)
+    assert!(presentation_window(app.handle())
         .unwrap()
         .is_visible()
         .unwrap());
@@ -524,6 +614,24 @@ pub(crate) fn native_lazy_lifecycle(app: &mut tauri::App) {
         EVENT_QUICK_ASK_STARTED,
         json!({"request_id":"native-pending"}),
     );
+    pump(app, |_| {
+        observed().is_some_and(|value| value.1 == "Thinking…" && value.2.is_empty() && !value.3)
+    });
+    assert_eq!(
+        copy_displayed_answer().as_deref(),
+        Some("Synthetic answer"),
+        "an empty answer must not replace the clipboard"
+    );
+    for (seq, body) in [(1, "שלום"), (2, "שלום <test>")] {
+        emit_to_quick_ask(
+            app.handle(),
+            events::EVENT_QUICK_ASK_PARTIAL,
+            json!({"request_id":"native-pending","seq":seq,"text":body}),
+        );
+        pump(app, |_| {
+            observed().is_some_and(|value| value.1 == "Answering…" && value.2 == body)
+        });
+    }
     emit_to_quick_ask(
         app.handle(),
         EVENT_QUICK_ASK_ANSWER,
@@ -534,11 +642,10 @@ pub(crate) fn native_lazy_lifecycle(app: &mut tauri::App) {
 
     // A real destroyed Wry handle fails positioning/show. The fallback/error
     // completion must release ownership without discarding the displayed answer.
-    let stale = app.get_webview_window(QUICK_ASK_WINDOW_LABEL).unwrap();
+    let stale = presentation_window(app.handle()).unwrap();
     stale.destroy().unwrap();
-    pump(app, |app| {
-        app.get_webview_window(QUICK_ASK_WINDOW_LABEL).is_none()
-    });
+    pump(app, |app| presentation_window(app.handle()).is_none());
+    reject_destroyed_window(app.handle(), &stale);
     assert!(position_presentation_window(app.handle(), &stale));
     app.state::<QuickAskSessions>()
         .1
@@ -564,7 +671,7 @@ pub(crate) fn native_lazy_lifecycle(app: &mut tauri::App) {
     assert!(!settled(app));
     pump(app, settled);
     assert!(
-        app.get_webview_window(QUICK_ASK_WINDOW_LABEL)
+        presentation_window(app.handle())
             .unwrap()
             .is_visible()
             .unwrap(),
@@ -581,7 +688,7 @@ pub(crate) fn native_lazy_lifecycle(app: &mut tauri::App) {
     );
     cancel_quick_ask(app.handle().clone(), "native-lazy".into(), Some(true));
     assert!(current.current());
-    assert!(app.get_webview_window(QUICK_ASK_WINDOW_LABEL).is_some());
+    assert!(presentation_window(app.handle()).is_some());
     let before = app.state::<QuickAskSessions>().snapshot().unwrap().revision;
     recording_started(app.handle());
     assert!(!current.current());
@@ -603,7 +710,7 @@ pub(crate) fn native_lazy_lifecycle(app: &mut tauri::App) {
         .is_none());
     drop(current);
     pump(app, |app| {
-        app.get_webview_window(QUICK_ASK_WINDOW_LABEL).is_none()
+        presentation_window(app.handle()).is_none()
             && settled(app)
             && !app
                 .state::<crate::state::AppState>()
@@ -612,4 +719,93 @@ pub(crate) fn native_lazy_lifecycle(app: &mut tauri::App) {
     });
     // No owner/no window, repeated recording-start invalidation is harmless.
     recording_started(app.handle());
+
+    let open = |id: &str| {
+        let session = handle.state::<QuickAskSessions>().begin(id.into(), None);
+        emit_to_quick_ask(
+            &handle,
+            EVENT_QUICK_ASK_STARTED,
+            json!({"request_id":id,"question":id}),
+        );
+        session
+    };
+    let error = open("partial-failure");
+    pump(app, |_| {
+        observed().is_some_and(|view| view.0 == "partial-failure")
+    });
+    emit_to_quick_ask(
+        &handle,
+        events::EVENT_QUICK_ASK_PARTIAL,
+        json!({"request_id":"partial-failure","seq":1,"text":"Keep this partial"}),
+    );
+    emit_to_quick_ask(
+        &handle,
+        EVENT_QUICK_ASK_ANSWER,
+        json!({"request_id":"partial-failure","ok":false,"error":"Synthetic provider error"}),
+    );
+    pump(app, |_| {
+        observed().is_some_and(|view| {
+            view.1 == "Synthetic provider error" && view.2 == "Keep this partial"
+        })
+    });
+    let gtk_window = presentation_window(&handle).unwrap().gtk_window().unwrap();
+    gtk_window.emit_by_name::<bool>(
+        "focus-out-event",
+        &[&gdk::Event::new(gdk::EventType::FocusChange)],
+    );
+    assert!(error.current(), "manual dismissal survives losing focus");
+    presentation_window(&handle).unwrap().close().unwrap();
+    pump(app, |_| {
+        !error.current() && presentation_window(&handle).is_none() && observed().is_none()
+    });
+
+    let keyboard = open("keyboard-dismiss");
+    pump(app, |app| {
+        settled(app) && observed().is_some_and(|view| view.0 == "keyboard-dismiss")
+    });
+    let gtk_window = presentation_window(&handle).unwrap().gtk_window().unwrap();
+    let _ = send_key(&gtk_window, *gdk::keys::constants::a);
+    assert!(keyboard.current());
+    assert!(send_key(&gtk_window, *gdk::keys::constants::Escape));
+    pump(app, |_| {
+        !keyboard.current() && presentation_window(&handle).is_none()
+    });
+
+    let close = open("button-dismiss");
+    pump(app, |app| {
+        settled(app) && observed().is_some_and(|view| view.0 == "button-dismiss")
+    });
+    close_displayed_answer();
+    pump(app, |_| {
+        !close.current() && presentation_window(&handle).is_none()
+    });
+
+    settings.set("quick_ask_dismiss_mode", json!("auto"));
+    let auto = open("auto-dismiss");
+    pump(app, |app| {
+        settled(app) && observed().is_some_and(|view| view.0 == "auto-dismiss")
+    });
+    presentation_window(&handle)
+        .unwrap()
+        .gtk_window()
+        .unwrap()
+        .emit_by_name::<bool>(
+            "focus-out-event",
+            &[&gdk::Event::new(gdk::EventType::FocusChange)],
+        );
+    pump(app, |_| {
+        !auto.current() && presentation_window(&handle).is_none()
+    });
+
+    settings.set("quick_ask_dismiss_mode", json!("manual"));
+    let transcription = open("before-file-transcription");
+    pump(app, |app| {
+        settled(app) && observed().is_some_and(|view| view.0 == "before-file-transcription")
+    });
+    handle
+        .emit(crate::events::EVENT_PIPELINE_TRANSCRIPTION_STARTED, ())
+        .unwrap();
+    pump(app, |_| {
+        !transcription.current() && presentation_window(&handle).is_none()
+    });
 }

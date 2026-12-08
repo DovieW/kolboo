@@ -323,6 +323,7 @@ fn portal_shortcut_id(action: HotkeyAction, index: usize, trigger: &str) -> Stri
 fn action_id(action: HotkeyAction) -> &'static str {
     match action {
         HotkeyAction::Toggle => "toggle",
+        HotkeyAction::StopAndSend => "stop-and-send",
         HotkeyAction::Hold => "hold",
         HotkeyAction::PasteLast => "paste-last",
         HotkeyAction::Retry => "retry",
@@ -335,6 +336,7 @@ fn action_id(action: HotkeyAction) -> &'static str {
 fn action_label(action: HotkeyAction) -> &'static str {
     match action {
         HotkeyAction::Toggle => "Toggle",
+        HotkeyAction::StopAndSend => "StopAndSend",
         HotkeyAction::Hold => "Hold",
         HotkeyAction::PasteLast => "PasteLast",
         HotkeyAction::Retry => "Retry",
@@ -347,6 +349,7 @@ fn action_label(action: HotkeyAction) -> &'static str {
 fn action_description(action: HotkeyAction) -> &'static str {
     match action {
         HotkeyAction::Toggle => "Start or stop voice dictation",
+        HotkeyAction::StopAndSend => "Stop dictation, paste, and press Enter",
         HotkeyAction::Hold => "Hold to dictate",
         HotkeyAction::PasteLast => "Paste the last dictation",
         HotkeyAction::Retry => "Retry the last dictation",
@@ -515,6 +518,24 @@ mod tests {
     #[test]
     fn converts_default_f3_to_xdg_syntax() {
         assert_eq!(to_xdg_trigger(&hotkey(&[], "F3")).unwrap(), "F3");
+    }
+
+    #[test]
+    fn stop_and_send_f4_has_its_own_portal_binding() {
+        let cards = [HotkeyShortcutCard {
+            id: "send".into(),
+            kind: HotkeyAction::StopAndSend,
+            hotkey: Some(hotkey(&[], "F4")),
+        }];
+        let registrations = collect_portal_shortcuts(&cards);
+        assert_eq!(registrations.len(), 1);
+        assert_eq!(registrations[0].id, "stop-and-send-0-f4");
+        assert_eq!(registrations[0].action, HotkeyAction::StopAndSend);
+        assert_eq!(action_label(HotkeyAction::StopAndSend), "StopAndSend");
+        assert_eq!(
+            action_description(HotkeyAction::StopAndSend),
+            "Stop dictation, paste, and press Enter"
+        );
     }
 
     #[test]

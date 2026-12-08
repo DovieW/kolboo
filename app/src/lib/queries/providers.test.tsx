@@ -3,13 +3,49 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { useByokLlmModels, useUpdateSTTInputMode } from "./providers";
 import { tauriAPI } from "../tauri";
+import {
+	useByokLlmModels,
+	useUpdateSTTInputMode,
+	useUpdateSTTVocabulary,
+} from "./providers";
 
 const mocks = vi.hoisted(() => ({
 	providers: vi.fn(),
 	catalog: vi.fn(async () => ({})),
 }));
+
+it("persists vocabulary and refreshes settings before the editor can save again", async () => {
+	Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+	const write = vi.spyOn(tauriAPI, "updateSTTVocabulary").mockResolvedValue();
+	const root = createRoot(document.createElement("div"));
+	const client = new QueryClient();
+	const invalidations = vi.spyOn(client, "invalidateQueries");
+	let save:
+		| ReturnType<typeof useUpdateSTTVocabulary>["mutateAsync"]
+		| undefined;
+	function Reader() {
+		save = useUpdateSTTVocabulary().mutateAsync;
+		return null;
+	}
+	try {
+		await act(async () =>
+			root.render(
+				<QueryClientProvider client={client}>
+					<Reader />
+				</QueryClientProvider>,
+			),
+		);
+		const vocabulary = { entries: [{ term: "Example" }], paid_models: [] };
+		await act(async () => save?.(vocabulary));
+		expect(write).toHaveBeenCalledExactlyOnceWith(vocabulary);
+		expect(invalidations).toHaveBeenCalledWith({ queryKey: ["settings"] });
+	} finally {
+		await act(async () => root.unmount());
+		client.clear();
+		write.mockRestore();
+	}
+});
 vi.mock("./shared", async (original) => ({
 	...(await original<typeof import("./shared")>()),
 	queryFnDeps: { configAPI: { getAvailableProviders: mocks.providers } },

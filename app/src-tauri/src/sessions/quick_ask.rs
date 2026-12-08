@@ -1,7 +1,9 @@
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
-use tauri::{AppHandle, Emitter, Manager};
+#[cfg(any(test, not(target_os = "linux")))]
+use tauri::Emitter;
+use tauri::{AppHandle, Manager};
 
 use crate::events;
 use crate::QuickAskStatePayload;
@@ -27,6 +29,8 @@ struct QuickAskSurface {
     /// One presenter owns construction through the GUI commit. Cancellation
     /// leaves its registered-but-not-yet-configured window for that owner.
     presenting: bool,
+    #[cfg(target_os = "linux")]
+    repaint_pending: bool,
 }
 
 impl QuickAskSurface {
@@ -181,9 +185,12 @@ impl Drop for AnswerSession {
 
 #[tauri::command]
 pub(crate) fn cancel_quick_ask(app: AppHandle, request_id: String, dismiss: Option<bool>) {
-    if let Some(snapshot) = app.state::<QuickAskSessions>().cancel(&request_id) {
+    if let Some(_snapshot) = app.state::<QuickAskSessions>().cancel(&request_id) {
+        #[cfg(target_os = "linux")]
+        refresh_native(&app);
+        #[cfg(not(target_os = "linux"))]
         if let Some(window) = app.get_webview_window(QUICK_ASK_WINDOW_LABEL) {
-            let _ = window.emit(events::EVENT_QUICK_ASK_STATE, snapshot);
+            let _ = window.emit(events::EVENT_QUICK_ASK_STATE, _snapshot);
         }
     }
     if dismiss == Some(true) {
@@ -196,7 +203,7 @@ pub(crate) fn cancel_quick_ask(app: AppHandle, request_id: String, dismiss: Opti
                 #[cfg(desktop)]
                 crate::set_escape_cancel_shortcut_enabled(&handle, false);
                 if !surface.presenting {
-                    if let Some(window) = handle.get_webview_window(QUICK_ASK_WINDOW_LABEL) {
+                    if let Some(window) = presentation_window(&handle) {
                         let _ = window.destroy();
                     }
                 }
@@ -221,6 +228,50 @@ fn recording_request_id(sessions: Option<tauri::State<'_, QuickAskSessions>>) ->
         .request_id
         .clone();
     id
+}
+
+pub(crate) fn presentation_window(app: &AppHandle) -> Option<tauri::Window> {
+    #[cfg(target_os = "linux")]
+    return app.get_window(QUICK_ASK_WINDOW_LABEL);
+
+    #[cfg(not(target_os = "linux"))]
+    app.get_webview_window(QUICK_ASK_WINDOW_LABEL)
+        .map(|window| window.as_ref().window())
+}
+
+#[cfg(target_os = "linux")]
+fn refresh_native(app: &AppHandle) {
+    let sessions = app.state::<QuickAskSessions>();
+    {
+        let mut surface = sessions.1.lock().unwrap_or_else(|error| error.into_inner());
+        if std::mem::replace(&mut surface.repaint_pending, true) {
+            return;
+        }
+    }
+    let handle = app.clone();
+    let dispatch = app.run_on_main_thread(move || {
+        let sessions = handle.state::<QuickAskSessions>();
+        let snapshot = {
+            let mut surface = sessions.1.lock().unwrap_or_else(|error| error.into_inner());
+            surface.repaint_pending = false;
+            surface.snapshot.clone()
+        };
+        if let Some(snapshot) = snapshot.as_ref() {
+            crate::overlay::native_quick_ask::render(snapshot);
+        }
+    });
+    finish_native_repaint_dispatch(&sessions, dispatch);
+}
+
+#[cfg(target_os = "linux")]
+fn finish_native_repaint_dispatch(sessions: &QuickAskSessions, dispatch: tauri::Result<()>) {
+    if dispatch.is_err() {
+        sessions
+            .1
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .repaint_pending = false;
+    }
 }
 
 /// Emit an event intended for the Quick Ask window.
@@ -249,20 +300,27 @@ fn emit_quick_ask_value(app: &AppHandle, event: &str, value: serde_json::Value) 
         .unwrap_or_else(|error| error.into_inner())
         .update(event, value.clone());
     drop(current);
-    let Some(snapshot) = snapshot else {
+    let Some(_snapshot) = snapshot else {
         return;
     };
     if event == EVENT_QUICK_ASK_STARTED {
         ensure_quick_ask_window_visible(app);
     }
-    // Never hold the ownership lock while emitting: native listeners may cancel
-    // synchronously. Revisions make delivery order independent of task ordering.
+    #[cfg(target_os = "linux")]
+    refresh_native(app);
+    // The GTK panel consumes the Rust snapshot directly. Don't broadcast
+    // prompts or answers to the unrelated main webview on Linux.
+    #[cfg(not(target_os = "linux"))]
     if let Some(win) = app.get_webview_window(QUICK_ASK_WINDOW_LABEL) {
-        let _ = win.emit(events::EVENT_QUICK_ASK_STATE, snapshot);
+        let _ = win.emit(events::EVENT_QUICK_ASK_STATE, _snapshot);
         let _ = win.emit(event, value);
     } else {
         let _ = app.emit(event, value);
     }
+    // These observers belong to provider/session contract fixtures, never a
+    // production browser surface. Widget tests assert the actual GTK contents.
+    #[cfg(all(test, target_os = "linux"))]
+    let _ = app.emit(event, value);
 }
 
 #[cfg(test)]
@@ -307,7 +365,7 @@ fn complete_presentation_dispatch(app: &AppHandle, dispatch: tauri::Result<()>) 
     }
 }
 
-fn position_presentation_window(app: &AppHandle, window: &tauri::WebviewWindow) -> bool {
+fn position_presentation_window(app: &AppHandle, window: &tauri::Window) -> bool {
     let failed = crate::commands::overlay::position_quick_ask_to_target_monitor(app).is_err();
     if failed {
         // Monitor changes must not strand a usable answer window.
@@ -320,7 +378,7 @@ fn position_presentation_window(app: &AppHandle, window: &tauri::WebviewWindow) 
 /// It serves the latest request, including a replacement that began mid-build.
 fn complete_presentation(
     app: &AppHandle,
-    window: Option<tauri::WebviewWindow>,
+    window: Option<tauri::Window>,
     mut failed: bool,
     attempted_request_id: Option<&str>,
 ) {
@@ -338,11 +396,15 @@ fn complete_presentation(
     let retry_replacement =
         window.is_none() && wanted && surface.request_id.as_deref() != attempted_request_id;
     if !wanted && !pending {
-        if let Some(window) = window.or_else(|| app.get_webview_window(QUICK_ASK_WINDOW_LABEL)) {
+        if let Some(window) = window.or_else(|| presentation_window(app)) {
             let _ = window.destroy();
         }
     } else if wanted {
         if let Some(window) = window {
+            #[cfg(target_os = "linux")]
+            if let Some(snapshot) = surface.snapshot.as_ref() {
+                crate::overlay::native_quick_ask::render(snapshot);
+            }
             // Try every affordance even if one platform operation fails.
             failed |= [
                 window.set_always_on_top(true),

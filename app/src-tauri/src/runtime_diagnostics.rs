@@ -525,6 +525,22 @@ fn export_bounded(directory: &Path, output: &mut impl Write, budget: usize) -> i
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_previous_state_is_not_replaced() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let entry = fixture.path().join("state.json");
+        symlink("state.json", &entry).unwrap();
+        let result = super::Recorder::open(fixture.path().to_owned(), 1);
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read_link(entry).unwrap(),
+            std::path::Path::new("state.json")
+        );
+    }
+
     use super::*;
     fn export_records(directory: &Path) -> io::Result<Vec<u8>> {
         let mut output = Vec::new();

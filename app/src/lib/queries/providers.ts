@@ -10,6 +10,7 @@ import {
 	fetchModelsDevByokLlmCatalog,
 } from "../modelsDev";
 import {
+	type AppSettings,
 	managedInferenceAPI,
 	type OcrAuthMode,
 	type OcrAutoCaptureTiming,
@@ -29,7 +30,11 @@ import {
 	createWhisperModelsDirQueryFn,
 	createWhisperModelsQueryFn,
 } from "./queryFns";
-import { queryFnDeps, useSettingsInvalidatingMutation } from "./shared";
+import {
+	invalidateSettingsQueries,
+	queryFnDeps,
+	useSettingsInvalidatingMutation,
+} from "./shared";
 
 // Provider hooks keep model discovery, local-whisper lifecycle, and
 // provider-specific settings together so provider behavior remains locally
@@ -167,6 +172,16 @@ export function useUpdateSTTLanguage() {
 	return useSettingsInvalidatingMutation((language: string) =>
 		tauriAPI.updateSTTLanguage(language),
 	);
+}
+
+export function useUpdateSTTVocabulary() {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: (vocabulary: NonNullable<AppSettings["stt_vocabulary"]>) =>
+			tauriAPI.updateSTTVocabulary(vocabulary),
+		// Keep the editor disabled until it reads back the list it just saved.
+		onSuccess: () => invalidateSettingsQueries(queryClient),
+	});
 }
 
 export function useUpdateSTTTranscriptionPrompt() {

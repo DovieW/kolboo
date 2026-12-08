@@ -91,6 +91,11 @@ pub struct AppState {
     pub quick_ask_session_active: AtomicBool,
     /// Tracks if toggle key is currently held down (for debouncing - action happens on release)
     pub toggle_key_held: AtomicBool,
+    /// Session ownership and key press are both scoped to the active toggle epoch.
+    #[cfg(desktop)]
+    pub toggle_recording_epoch: Mutex<Option<u64>>,
+    #[cfg(desktop)]
+    pub stop_and_send_pressed_epoch: Mutex<Option<u64>>,
 
     /// The program prompt profile id resolved at recording start (before overlays can steal focus).
     ///

@@ -187,6 +187,28 @@ pub(crate) fn stop_recording(
     playing_audio_handling: PlayingAudioHandling,
     source: &str,
 ) {
+    stop_recording_with_output_action(
+        app,
+        state,
+        sound_enabled,
+        audio_cue,
+        audio_mute_manager,
+        playing_audio_handling,
+        (source, false),
+    );
+}
+
+#[cfg(desktop)]
+pub(crate) fn stop_recording_with_output_action(
+    app: &AppHandle,
+    state: &AppState,
+    sound_enabled: bool,
+    audio_cue: audio::AudioCue,
+    audio_mute_manager: &Option<tauri::State<'_, AudioMuteManager>>,
+    playing_audio_handling: PlayingAudioHandling,
+    trigger: (&str, bool),
+) {
+    let (source, stop_and_send) = trigger;
     state.is_recording.store(false, Ordering::SeqCst);
     log::info!("{}: stopping recording", source);
     emit_system_event(
@@ -279,6 +301,7 @@ pub(crate) fn stop_recording(
             profile_output_hit_enter,
             profile_paste_shortcut.as_deref(),
         )
+        .with_stop_and_send(stop_and_send)
     };
 
     // Stop pipeline and trigger transcription in background
@@ -1544,6 +1567,8 @@ pub fn run() {
                 let _ = bootstrap::startup::spawn_startup_session_refresh(app.handle());
             }
 
+            overlay::create_overlay_windows(app)?;
+
             // Backend-driven overlay waveform: publish realtime mic levels to the overlay.
             // This avoids browser getUserMedia startup latency and stays aligned with the
             // actual CPAL capture stream.
@@ -1557,8 +1582,6 @@ pub fn run() {
             {
                 shortcuts::register_initial_shortcuts(app.handle())?;
             }
-
-            overlay::create_overlay_windows(app)?;
 
             // Setup system tray
             bootstrap::setup_tray(app.handle())?;

@@ -89,12 +89,16 @@ pub(crate) fn native_hover_lifecycle(app: &mut tauri::App) {
             let expected_native =
                 tauri::LogicalSize::new(native_size.0 as u32, native_size.1 as u32)
                     .to_physical::<u32>(scale);
+            let natural_height =
+                tauri::LogicalSize::new(0, native.preferred_height().1.max(0) as u32)
+                    .to_physical::<u32>(scale)
+                    .height;
             let size = window.outer_size().unwrap();
             if native.is_mapped()
                 && window.is_visible().unwrap()
                 && size == expected_native
                 && size.width == requested.width
-                && size.height >= requested.height
+                && size.height >= requested.height.max(natural_height)
             {
                 eprintln!("Synthetic parent mapping: requested={requested:?}, actual_position={:?}, actual_size={size:?}, GTK_preferred_height={:?}, GTK_size_request={:?}", window.outer_position().unwrap(), native.preferred_height(), native.size_request());
                 return;
@@ -123,6 +127,10 @@ pub(crate) fn native_hover_lifecycle(app: &mut tauri::App) {
             show_ready_hover(&app).is_err(),
             "missing recording overlay cannot be shown"
         );
+        app.state::<AppState>()
+            .overlay_hover_requested
+            .store(false, Ordering::SeqCst);
+        assert!(tauri::async_runtime::block_on(show_overlay_hover(app.clone())).is_err());
     });
     let settings = app.store("settings.json").unwrap();
     settings.set("overlay_mode", serde_json::json!("recording_only"));
@@ -133,9 +141,21 @@ pub(crate) fn native_hover_lifecycle(app: &mut tauri::App) {
         .overlay_last_applied_rect
         .lock()
         .unwrap() = None;
-    crate::overlay::create_overlay_windows(app).unwrap();
+    crate::overlay::create_webview_overlay(app).unwrap();
     assert!(app.get_webview_window("overlay_hover").is_none());
     worker(app, |app| {
+        assert!(
+            tauri::async_runtime::block_on(set_overlay_mode(app.clone(), "invalid".into()))
+                .is_err()
+        );
+        tauri::async_runtime::block_on(show_overlay_hover(app.clone())).unwrap();
+        assert!(!app
+            .state::<AppState>()
+            .overlay_hover_requested
+            .load(Ordering::SeqCst));
+        app.state::<AppState>()
+            .overlay_hover_requested
+            .store(true, Ordering::SeqCst);
         // Hidden parent invalidates even a pending ready show.
         show_ready_hover(&app).unwrap();
         assert!(!app
@@ -167,15 +187,229 @@ pub(crate) fn native_hover_lifecycle(app: &mut tauri::App) {
     // allocation/ConfigureNotify, then position hover from that actual parent
     // rectangle, as production does. Hover's own exact geometry is checked below.
     mapped_parent(app, PhysicalRect::new(x, y, width, height));
+    {
+        use crate::overlay::native_hover::window_for_test;
+        use gtk::prelude::*;
+
+        let profiles = serde_json::json!([{
+            "id": "default",
+            "name": "Default",
+            "presets": [
+                {"id": "summary", "name": "Summary", "description": "Shorten the dictation"},
+                {"id": "unchanged", "name": " "}
+            ],
+            "router": {"enabled": true, "strategy": "llm"}
+        }]);
+        app.store("settings.json")
+            .unwrap()
+            .set("rewrite_program_prompt_profiles", profiles.clone());
+        let pipeline = app.state::<pipeline::SharedPipeline>().inner().clone();
+        let previous = pipeline.config();
+        let mut config = previous.clone();
+        config.llm_config.enabled = true;
+        config.llm_config.program_prompt_profiles =
+            crate::llm::profile_conversion::build_program_prompt_profiles(
+                serde_json::from_value(profiles).unwrap(),
+                &config.llm_config.prompts,
+            );
+        pipeline.update_config(config).unwrap();
+
+        let focused = gtk::Window::new(gtk::WindowType::Toplevel);
+        focused.set_title("Synthetic dictation target");
+        focused.present();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !focused.is_active() {
+            assert!(
+                Instant::now() < deadline,
+                "dictation target did not receive focus"
+            );
+            app.run_iteration(|_, _| {});
+        }
+        let parent = app.get_webview_window("overlay").unwrap();
+        let (expected, _) = hover_panel_layout(&parent.as_ref().window(), app.handle()).unwrap();
+        worker(app, |app| {
+            let state = app.state::<AppState>();
+            state.overlay_hover_requested.store(false, Ordering::SeqCst);
+            tauri::async_runtime::block_on(show_overlay_hover(app.clone())).unwrap();
+            assert!(!state.overlay_hover_requested.load(Ordering::SeqCst));
+        });
+        // The in-process window's PID is correctly excluded. Point its X11
+        // metadata at another process from the isolated runner so the real
+        // compositor adapter can resolve the synthetic dictation target.
+        let runner_pid = std::fs::read_to_string("/proc/self/status")
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("PPid:"))
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap();
+        let runner_path = std::fs::read_link(format!("/proc/{runner_pid}/exe")).unwrap();
+        let active = std::process::Command::new("xprop")
+            .args(["-root", "_NET_ACTIVE_WINDOW"])
+            .output()
+            .unwrap();
+        assert!(active.status.success());
+        let active = String::from_utf8(active.stdout).unwrap();
+        let window_id = active.split_whitespace().last().unwrap();
+        assert!(window_id.starts_with("0x") && window_id != "0x0");
+        assert!(std::process::Command::new("xprop")
+            .args([
+                "-id",
+                window_id,
+                "-f",
+                "_NET_WM_PID",
+                "32c",
+                "-set",
+                "_NET_WM_PID"
+            ])
+            .arg(runner_pid.to_string())
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(
+            crate::windows_apps::get_foreground_process_path().as_deref(),
+            runner_path.to_str(),
+            "the isolated target must resolve through the production X11 adapter"
+        );
+        worker(app, |app| {
+            tauri::async_runtime::block_on(show_overlay_hover(app.clone())).unwrap();
+            let state = app.state::<AppState>();
+            assert!(state.overlay_hover_requested.load(Ordering::SeqCst));
+            tauri::async_runtime::block_on(show_overlay_hover(app.clone())).unwrap();
+            assert!(app.get_webview_window("overlay_hover").is_none());
+        });
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let window = loop {
+            if let Some(window) = window_for_test().filter(|window| {
+                window.is_mapped()
+                    && window.position() == (expected.x, expected.y)
+                    && window.size() == (expected.width as i32, expected.height as i32)
+            }) {
+                break window;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "preset controls did not map at {expected:?}; observed={:?}, parent={:?}",
+                window_for_test().map(|window| (
+                    window.is_mapped(),
+                    window.position(),
+                    window.size()
+                )),
+                (parent.outer_position(), parent.outer_size())
+            );
+            app.run_iteration(|_, _| {});
+        };
+        assert!(!window.accepts_focus() && window.skips_taskbar_hint());
+        assert!(focused.is_active(), "opening the picker stole target focus");
+        assert_eq!(window.title().as_deref(), Some("Kolboo Presets"));
+        let choices = window
+            .child()
+            .unwrap()
+            .downcast::<gtk::ScrolledWindow>()
+            .unwrap()
+            .child()
+            .unwrap()
+            .downcast::<gtk::Viewport>()
+            .unwrap()
+            .child()
+            .unwrap()
+            .downcast::<gtk::Box>()
+            .unwrap()
+            .children()
+            .into_iter()
+            .map(|widget| widget.downcast::<gtk::RadioButton>().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(choices.len(), 3);
+        assert!(choices[0].is_active());
+        assert_eq!(
+            choices[1].tooltip_text().as_deref(),
+            Some("Shorten the dictation")
+        );
+        assert_eq!(choices[2].label().as_deref(), Some("Preset"));
+        choices[1].clicked();
+        assert_eq!(
+            pipeline.peek_session_preset_lock(),
+            Some((Some("default".into()), "summary".into()))
+        );
+        choices[0].clicked();
+        assert_eq!(pipeline.peek_session_preset_lock(), None);
+        let state = app.state::<AppState>();
+        let before = state.overlay_hover_epoch.load(Ordering::SeqCst);
+        window.emit_by_name::<bool>(
+            "enter-notify-event",
+            &[&gdk::Event::new(gdk::EventType::EnterNotify)],
+        );
+        assert_eq!(state.overlay_hover_epoch.load(Ordering::SeqCst), before + 1);
+        let destroyed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let destruction_signal = destroyed.clone();
+        window.connect_destroy(move |_| destruction_signal.set(true));
+        window.emit_by_name::<bool>(
+            "leave-notify-event",
+            &[&gdk::Event::new(gdk::EventType::LeaveNotify)],
+        );
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while window_for_test().is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "native presets did not close on leave"
+            );
+            app.run_iteration(|_, _| {});
+        }
+        assert!(!window.is_visible());
+        assert_eq!(pipeline.peek_session_preset_lock(), None);
+        // GTK's close event may be queued behind the worker acknowledgment.
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !destroyed.get() {
+            assert!(Instant::now() < deadline, "GTK retained the closed picker");
+            app.run_iteration(|_, _| {});
+        }
+        drop(choices);
+
+        pipeline
+            .set_session_preset_lock(Some("default".into()), Some("summary".into()))
+            .unwrap();
+        worker(app, |app| {
+            tauri::async_runtime::block_on(show_overlay_hover(app)).unwrap()
+        });
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while window_for_test().is_none() {
+            assert!(Instant::now() < deadline, "native presets did not reopen");
+            app.run_iteration(|_, _| {});
+        }
+        // Native parent hides (including fallback paths) close the picker
+        // even if its renderer doesn't deliver a hide request.
+        parent.gtk_window().unwrap().hide();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while window_for_test().is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "native presets outlived the parent"
+            );
+            app.run_iteration(|_, _| {});
+        }
+        assert_eq!(
+            pipeline.peek_session_preset_lock(),
+            Some((Some("default".into()), "summary".into())),
+            "opening and closing preserves the selected one-shot preset"
+        );
+        pipeline.set_session_preset_lock(None, None).unwrap();
+        focused.close();
+        pipeline.update_config(previous).unwrap();
+        worker(app, |app| {
+            show_overlay_with_reset_if_not_always(&app).unwrap()
+        });
+        mapped_parent(app, PhysicalRect::new(x, y, width, height));
+    }
     worker(app, |app| {
         app.state::<AppState>()
             .overlay_hover_creating
             .store(true, Ordering::SeqCst);
-        assert!(tauri::async_runtime::block_on(show_overlay_hover(app.clone())).is_err());
+        assert!(show_webview_hover(&app).is_err());
         app.state::<AppState>()
             .overlay_hover_creating
             .store(false, Ordering::SeqCst);
-        tauri::async_runtime::block_on(show_overlay_hover(app.clone())).unwrap();
+        show_webview_hover(&app).unwrap();
         let hover = app.get_webview_window("overlay_hover").unwrap();
         assert!(
             !hover.is_visible().unwrap(),
@@ -197,7 +431,7 @@ pub(crate) fn native_hover_lifecycle(app: &mut tauri::App) {
             !hover.is_visible().unwrap(),
             "late readiness cannot resurrect a canceled hover"
         );
-        tauri::async_runtime::block_on(show_overlay_hover(app.clone())).unwrap();
+        show_webview_hover(&app).unwrap();
         assert!(hover.is_visible().unwrap());
     });
     let overlay = app.get_webview_window("overlay").unwrap();
@@ -217,14 +451,14 @@ pub(crate) fn native_hover_lifecycle(app: &mut tauri::App) {
     worker(app, |app| {
         let hover = app.get_webview_window("overlay_hover").unwrap();
         let before = (hover.outer_position().unwrap(), hover.outer_size().unwrap());
-        tauri::async_runtime::block_on(show_overlay_hover(app.clone())).unwrap();
+        show_webview_hover(&app).unwrap();
         assert_eq!(
             before,
             (hover.outer_position().unwrap(), hover.outer_size().unwrap())
         );
         tauri::async_runtime::block_on(hide_overlay_hover(app.clone())).unwrap();
         assert!(!hover.is_visible().unwrap());
-        tauri::async_runtime::block_on(show_overlay_hover(app.clone())).unwrap();
+        show_webview_hover(&app).unwrap();
         assert!(hover.is_visible().unwrap());
         tauri::async_runtime::block_on(schedule_hide_overlay_hover(app.clone(), 0)).unwrap();
     });
@@ -239,7 +473,7 @@ pub(crate) fn native_hover_lifecycle(app: &mut tauri::App) {
         app.run_iteration(|_, _| {});
     }
     worker(app, |app| {
-        tauri::async_runtime::block_on(show_overlay_hover(app.clone())).unwrap();
+        show_webview_hover(&app).unwrap();
         let hover = app.get_webview_window("overlay_hover").unwrap();
         app.store("settings.json")
             .unwrap()
@@ -267,7 +501,7 @@ pub(crate) fn native_hover_lifecycle(app: &mut tauri::App) {
             }
         };
         assert!(
-            hover_target_monitor(&overlay, &app).is_none(),
+            hover_target_monitor(&overlay.as_ref().window(), &app).is_none(),
             "a lost native parent exhausts monitor fallbacks without a stale monitor"
         );
         let expected = native_error.to_string();

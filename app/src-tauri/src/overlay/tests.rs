@@ -38,16 +38,136 @@ pub(super) fn quick_ask_configuration_barrier(preset: OverlayWindowPreset) {
     }
 }
 
-#[test]
-fn waveform_uses_fast_capture_and_slow_idle_cadence() {
-    use crate::pipeline::PipelineState::*;
-    assert_eq!(waveform_interval(None), Duration::from_millis(33));
-    assert_eq!(
-        waveform_interval(Some(Recording)),
-        Duration::from_millis(33)
-    );
-    for state in [Idle, Transcribing, Routing, Rewriting, Error] {
-        assert_eq!(waveform_interval(Some(state)), Duration::from_secs(5));
+#[cfg(desktop)]
+mod recording_frames {
+    use super::frames::drive_waveform;
+    use crate::audio_capture::{AudioLevelSnapshot, AudioWaveformSnapshot};
+    use crate::pipeline::{PipelineState, PresentationPhase};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::{mpsc, watch};
+
+    fn phase(state: PipelineState, session_epoch: u64) -> PresentationPhase {
+        PresentationPhase {
+            state,
+            session_epoch,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waveform_waits_when_idle_primes_and_tracks_a_replaced_recording() {
+        let (state, observer) = watch::channel(phase(PipelineState::Idle, 0));
+        let (published, mut frames) = mpsc::unbounded_channel();
+        let sequence = Arc::new(AtomicU64::new(0));
+        let reads = Arc::new(AtomicU64::new(0));
+        let task = tokio::spawn(drive_waveform(
+            observer,
+            {
+                let sequence = sequence.clone();
+                let reads = reads.clone();
+                move || {
+                    reads.fetch_add(1, Ordering::Relaxed);
+                    AudioLevelSnapshot {
+                        seq: sequence.load(Ordering::Relaxed),
+                        rms: 0.2,
+                        peak: 0.4,
+                    }
+                }
+            },
+            || AudioWaveformSnapshot {
+                seq: 5,
+                mins: vec![-0.25],
+                maxes: vec![0.5],
+            },
+            move |frame| published.send(frame).unwrap(),
+        ));
+
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+        state.send_replace(phase(PipelineState::Recording, 1));
+        let first = frames.recv().await.unwrap();
+        assert_eq!(first.seq, 0);
+        assert_eq!(first.rms, 0.0);
+        assert_eq!(first.mins, Some(vec![]));
+        let primed_again = frames.recv().await.unwrap();
+        assert_eq!(primed_again.seq, 0);
+        assert_eq!(reads.load(Ordering::Relaxed), 3);
+
+        sequence.store(1, Ordering::Relaxed);
+        let first_audio = frames.recv().await.unwrap();
+        assert_eq!(first_audio.seq, 1);
+        assert_eq!(first_audio.rms, 0.2);
+        assert_eq!(first_audio.peak, 0.4);
+        assert_eq!(first_audio.wave_seq, Some(5));
+        assert_eq!(first_audio.maxes, Some(vec![0.5]));
+        let after_audio = reads.load(Ordering::Relaxed);
+        tokio::time::advance(Duration::from_millis(99)).await;
+        tokio::task::yield_now().await;
+        assert!(reads.load(Ordering::Relaxed) > after_audio);
+        assert!(frames.try_recv().is_err());
+
+        // A UI observer can miss Idle between two transitions. A fresh
+        // recording with the same first sequence must still get a frame.
+        state.send_replace(phase(PipelineState::Idle, 1));
+        state.send_replace(phase(PipelineState::Recording, 2));
+        assert_eq!(frames.recv().await.unwrap().seq, 1);
+
+        state.send_replace(phase(PipelineState::Transcribing, 2));
+        tokio::task::yield_now().await;
+        let after_recording = reads.load(Ordering::Relaxed);
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        assert_eq!(reads.load(Ordering::Relaxed), after_recording);
+        assert!(frames.try_recv().is_err());
+        drop(state);
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waveform_drops_in_flight_frames_when_the_engine_changes_phase() {
+        let (state, observer) = watch::channel(phase(PipelineState::Recording, 7));
+        let (read, mut samples) = mpsc::unbounded_channel();
+        let task = tokio::spawn(drive_waveform(
+            observer,
+            {
+                let state = state.clone();
+                move || {
+                    state.send_replace(phase(PipelineState::Transcribing, 7));
+                    read.send(()).unwrap();
+                    AudioLevelSnapshot {
+                        seq: 0,
+                        rms: 0.0,
+                        peak: 0.0,
+                    }
+                }
+            },
+            || unreachable!("priming must not read waveform buckets"),
+            |_| panic!("stale frame should never reach the renderer"),
+        ));
+        samples.recv().await.unwrap();
+        assert_eq!(state.borrow().state, PipelineState::Transcribing);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waveform_can_shut_down_during_recording() {
+        let (state, observer) = watch::channel(phase(PipelineState::Recording, 1));
+        let (published, mut frames) = mpsc::unbounded_channel();
+        let task = tokio::spawn(drive_waveform(
+            observer,
+            || AudioLevelSnapshot {
+                seq: 0,
+                rms: 0.0,
+                peak: 0.0,
+            },
+            || unreachable!("priming must not read waveform buckets"),
+            move |frame| published.send(frame).unwrap(),
+        ));
+        frames.recv().await.unwrap();
+        drop(state);
+        task.await.unwrap();
+        assert!(frames.recv().await.is_none());
     }
 }
 

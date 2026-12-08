@@ -131,6 +131,7 @@ if (!inside) {
 				NO_AT_BRIDGE: "1",
 				GDK_BACKEND: "x11",
 				WINIT_UNIX_BACKEND: "x11",
+				XDG_SESSION_TYPE: "x11",
 				GDK_SCALE: "1",
 				GDK_DPI_SCALE: "1",
 				WAYLAND_DISPLAY: "",

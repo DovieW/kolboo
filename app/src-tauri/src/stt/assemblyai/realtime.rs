@@ -156,6 +156,9 @@ pub(super) fn streaming_ws_url(
         params.append_pair("sample_rate", &sample_rate.to_string());
         params.append_pair("encoding", "pcm_s16le");
         params.append_pair("speech_model", &provider.model);
+        if !provider.vocabulary.is_empty() {
+            params.append_pair("keyterms_prompt", &json!(&provider.vocabulary).to_string());
+        }
         // Raw API keys belong only in the Authorization header. The token query
         // parameter is for temporary tokens, not the user's long-lived key.
         if provider.model == "universal-3-6-pro" {
@@ -210,7 +213,7 @@ pub(super) async fn start_streaming_session(
     if let Some(store) = &request_log_store {
         let request_json = json!({
             "provider": "assemblyai",
-            "endpoint": ws_url,
+            "endpoint": ws_url.split('?').next(),
             "content_type": "websocket-binary-streaming",
             "mode": "concurrent",
             "fields": {
@@ -543,6 +546,17 @@ mod tests {
             assert!(!error.contains("private-close-reason"));
             server.await.unwrap();
         }
+    }
+
+    #[test]
+    fn vocabulary_is_encoded_as_a_json_array_in_the_streaming_request() {
+        let provider =
+            AssemblyAiSttProvider::new("test".into(), Some("universal-3-6-pro".into()), None)
+                .with_vocabulary(vec!["A&B Labs".into()]);
+        let url = reqwest::Url::parse(&streaming_ws_url(&provider, 16000).unwrap()).unwrap();
+        assert!(url
+            .query_pairs()
+            .any(|(key, value)| key == "keyterms_prompt" && value == r#"["A&B Labs"]"#));
     }
 
     #[test]

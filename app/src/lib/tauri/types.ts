@@ -909,6 +909,7 @@ export interface AppSettings {
 	stt_input_mode: SttInputMode;
 	// Global STT prompt (applies to all transcriptions when supported by the selected provider/model)
 	stt_transcription_prompt: string | null;
+	stt_vocabulary?: { entries: { term: string; model?: string }[]; paid_models: string[] };
 	// Prefer the managed STT transport for catalog-supported models when the
 	// signed-in account is entitled to managed inference.
 	stt_use_managed_inference: boolean;

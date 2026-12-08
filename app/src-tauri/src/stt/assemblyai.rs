@@ -67,6 +67,7 @@ pub struct AssemblyAiSttProvider {
     client: reqwest::Client,
     api_key: String,
     model: String,
+    vocabulary: Vec<String>,
     language_code: Option<String>,
     language_detection: bool,
     api_base_url: String,
@@ -105,6 +106,7 @@ impl AssemblyAiSttProvider {
             client,
             api_key,
             model: model.unwrap_or_else(|| "universal".to_string()),
+            vocabulary: Vec::new(),
             language_code,
             language_detection,
             api_base_url: Self::DEFAULT_API_BASE_URL.to_string(),
@@ -126,6 +128,7 @@ impl AssemblyAiSttProvider {
             client,
             api_key,
             model: model.unwrap_or_else(|| "universal".to_string()),
+            vocabulary: Vec::new(),
             language_code,
             language_detection,
             api_base_url: Self::DEFAULT_API_BASE_URL.to_string(),
@@ -140,6 +143,11 @@ impl AssemblyAiSttProvider {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn with_api_base_url(mut self, base_url: String) -> Self {
         self.api_base_url = base_url;
+        self
+    }
+
+    pub(crate) fn with_vocabulary(mut self, vocabulary: Vec<String>) -> Self {
+        self.vocabulary = vocabulary;
         self
     }
 
@@ -240,6 +248,9 @@ impl AssemblyAiSttProvider {
             "format_text": true,
         });
 
+        if !self.vocabulary.is_empty() {
+            body["keyterms_prompt"] = json!(&self.vocabulary);
+        }
         if let Some(language_code) = self.language_code.as_deref() {
             body["language_code"] = json!(language_code);
         }
@@ -265,6 +276,9 @@ impl AssemblyAiSttProvider {
 
         if !response.status().is_success() {
             let status = response.status();
+            if !self.vocabulary.is_empty() {
+                return Err(SttError::Api(format!("AssemblyAI submit error ({status})")));
+            }
             let error_text = response
                 .text()
                 .await
@@ -330,6 +344,9 @@ impl AssemblyAiSttProvider {
                     return Ok(response.text.unwrap_or_default());
                 }
                 TranscriptStatus::Error => {
+                    if !self.vocabulary.is_empty() {
+                        return Err(SttError::Api("AssemblyAI transcription failed".into()));
+                    }
                     return Err(SttError::Api(format!(
                         "AssemblyAI transcription failed: {}",
                         response

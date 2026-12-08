@@ -901,6 +901,7 @@ pub(crate) fn initialize_pipeline_from_settings(app: &AppHandle) -> pipeline::Sh
         stt_language,
         stt_input_mode: loaded_model_settings.stt_input_mode,
         stt_transcription_prompt,
+        stt_vocabulary: get_setting_from_store(app, "stt_vocabulary", Default::default()),
         whisper_server_base_url,
         max_duration_secs: 300.0,
         retry_config: stt::RetryConfig::default(),

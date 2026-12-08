@@ -150,14 +150,25 @@ path. Each creation uses the configured window options and installs both geometr
 persistence and close behavior. Close-to-tray still destroys the main page, as it
 did before this change; the Exit preference exits on recreated windows too.
 
-Only the recording overlay is preloaded, preserving the recording hotkey's warm
-UI and early pipeline events. The preset hover page is created on first use,
-waits for a subscribed frontend before showing, and stops foreground/profile and
-session-lock polling while hidden. Its cached page is retained after first use;
-this is not an idle-unload policy. Quick Ask is also created on demand and owns
-request-scoped replay/cancellation so cold-page startup cannot discard a fast
-answer. Native utility construction stays off synchronous Windows event handlers;
-Linux GTK stacking configuration is dispatched back to the GUI thread.
+On Linux, startup preloads a native GTK recording widget without attaching a
+webview. The pipeline drives its visibility and phase; it draws the waveform
+locally only while recording. Tray startup therefore does not create a webview
+unless onboarding or Show on launch opens the main window. The main window
+still uses a webview when opened. Windows and macOS retain the
+preloaded recording webview.
+
+On Linux, the preset hover opens a native GTK
+picker alongside the recording widget without taking foreground focus. It reads
+the active profile and one-shot preset when opened, has no polling, and releases
+the picker when it closes. Windows and macOS still create the preset webview on
+demand and retain it after first use. Linux Quick Ask opens a native GTK panel
+only when a question is ready, and destroys it on dismissal. It replays the
+current request's latest answer, coalesces streaming repaints, and keeps Copy
+explicit. GTK displays selectable plain text rather than rendering Markdown or
+opening generated links. Escape closes the focused panel, and click-away
+dismissal follows the saved preference. Windows and macOS keep the existing
+Quick Ask webview. Native utility construction stays off synchronous Windows
+event handlers; Linux widget construction runs on the GTK thread.
 
 Tauri's background-throttling setting does not implement suspension on Linux or
 Windows. Resource improvements therefore come from avoiding unused pages and

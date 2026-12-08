@@ -53,6 +53,7 @@ pub(super) async fn transcribe(
         &provider.model,
         None,
         provider.default_language.as_deref(),
+        &[],
     )?
     .text("response_format", "diarized_json")
     .text("chunking_strategy", "auto");

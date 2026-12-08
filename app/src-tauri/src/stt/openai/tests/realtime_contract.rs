@@ -7,6 +7,7 @@ fn configuration() -> StreamingTaskConfig {
         model: "gpt-live-transcribe".into(),
         language: None,
         prompt: None,
+        vocabulary: Vec::new(),
         request_log_store: None,
     }
 }
@@ -116,6 +117,7 @@ async fn delayed_vad_commit_cannot_finish_before_its_result_or_a_later_manual_ta
                 model: "gpt-4o-transcribe-realtime".into(),
                 language: None,
                 prompt: None,
+                vocabulary: Vec::new(),
                 request_log_store: None,
             },
         ));

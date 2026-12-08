@@ -70,6 +70,7 @@ type PromptProviderOptions = {
 	}>;
 	effectiveSttProvider: string | null;
 	effectiveSttModel: string | null;
+	sttUsesManaged: boolean;
 	effectiveLlmProvider: string | null;
 	effectiveLlmModel: string | null;
 	effectiveQuickAskProvider: string | null;
@@ -463,6 +464,7 @@ export function usePromptProviderOptions({
 		llmProviderOptions,
 		effectiveSttProvider,
 		effectiveSttModel,
+		sttUsesManaged: sttPreference.selection?.source === "managed",
 		effectiveLlmProvider,
 		effectiveLlmModel,
 		effectiveQuickAskProvider,

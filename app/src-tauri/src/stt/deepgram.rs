@@ -37,6 +37,7 @@ pub struct DeepgramSttProvider {
     client: reqwest::Client,
     api_key: String,
     model: String,
+    vocabulary: Vec<String>,
     language: Option<String>,
     detect_language: bool,
     api_base_url: String,
@@ -68,7 +69,20 @@ impl DeepgramSttProvider {
             url.query_pairs_mut().append_pair("language", language);
         }
 
+        self.append_vocabulary(&mut url);
         Ok(url)
+    }
+
+    fn append_vocabulary(&self, url: &mut Url) {
+        let param = if self.model == "nova-3" {
+            "keyterm"
+        } else {
+            "keywords"
+        };
+        let mut pairs = url.query_pairs_mut();
+        for word in &self.vocabulary {
+            pairs.append_pair(param, word);
+        }
     }
 
     /// Create a new Deepgram STT provider
@@ -85,6 +99,7 @@ impl DeepgramSttProvider {
             client,
             api_key,
             model: model.unwrap_or_else(|| "nova-2".to_string()),
+            vocabulary: Vec::new(),
             language,
             detect_language,
             api_base_url: Self::DEFAULT_DEEPGRAM_API_BASE_URL.to_string(),
@@ -106,6 +121,7 @@ impl DeepgramSttProvider {
             client,
             api_key,
             model: model.unwrap_or_else(|| "nova-2".to_string()),
+            vocabulary: Vec::new(),
             language,
             detect_language,
             api_base_url: Self::DEFAULT_DEEPGRAM_API_BASE_URL.to_string(),
@@ -125,6 +141,11 @@ impl DeepgramSttProvider {
 
     fn api_base_url_trimmed(&self) -> &str {
         http::trim_base_url(&self.api_base_url)
+    }
+
+    pub(crate) fn with_vocabulary(mut self, vocabulary: Vec<String>) -> Self {
+        self.vocabulary = vocabulary;
+        self
     }
 
     pub fn with_request_log_store(mut self, store: Option<RequestLogStore>) -> Self {
@@ -157,7 +178,7 @@ impl SttProvider for DeepgramSttProvider {
             let url = self.listen_url()?;
             let request_json = json!({
                 "provider": "deepgram",
-                "endpoint": url.as_str(),
+                "endpoint": url.as_str().split('?').next(),
                 "headers": {
                     "content-type": "audio/wav",
                     // Authorization intentionally omitted.
@@ -194,12 +215,17 @@ impl SttProvider for DeepgramSttProvider {
             if e.is_timeout() {
                 SttError::Timeout
             } else {
-                SttError::Network(e)
+                SttError::Network(e.without_url())
             }
         })?;
 
         if !response.status().is_success() {
             let status = response.status();
+            if !self.vocabulary.is_empty() {
+                return Err(SttError::Api(format!(
+                    "Deepgram transcription error ({status})"
+                )));
+            }
             let error_text = response
                 .text()
                 .await
@@ -210,7 +236,10 @@ impl SttProvider for DeepgramSttProvider {
             )));
         }
 
-        let result: serde_json::Value = response.json().await?;
+        let result: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|error| SttError::Network(error.without_url()))?;
 
         if let Some(store) = &self.request_log_store {
             let result_for_log = result.clone();

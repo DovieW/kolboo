@@ -736,6 +736,7 @@ describe("tauri settings side effects", () => {
 			["updateSTTLiveOutput", true],
 			["updateSTTSimulatedStreaming", false],
 			["updateSTTTranscriptionPrompt", "names"],
+			["updateSTTVocabulary", { entries: [{ term: "Example Name" }], paid_models: [] }],
 			["updateLLMProvider", "openai"],
 			["updateLLMModel", "gpt-test"],
 			["updateSTTTimeout", 30],

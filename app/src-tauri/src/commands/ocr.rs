@@ -132,14 +132,21 @@ pub async fn pipeline_get_overlay_state(
     app: AppHandle,
     pipeline: State<'_, SharedPipeline>,
 ) -> Result<OverlayPipelineState, CommandError> {
+    Ok(overlay_state(&app, &pipeline).await)
+}
+
+pub(crate) async fn overlay_state(
+    app: &AppHandle,
+    pipeline: &SharedPipeline,
+) -> OverlayPipelineState {
     pipeline.finalize_ocr_task_if_finished().await;
 
     let state = OverlayPipelineState {
-        pipeline_state: pipeline_state_string(&pipeline),
+        pipeline_state: pipeline_state_string(pipeline),
         ocr_session_id: pipeline.ocr_session_id(),
         ocr_status: pipeline.get_ocr_status(),
-        ocr_manual_available: is_manual_ocr_available_for_current_session(&pipeline),
-        ocr_provider: get_ocr_provider_status(&app),
+        ocr_manual_available: is_manual_ocr_available_for_current_session(pipeline),
+        ocr_provider: get_ocr_provider_status(app),
         stt_complete: pipeline.is_stt_complete(),
     };
 
@@ -152,7 +159,7 @@ pub async fn pipeline_get_overlay_state(
         state.stt_complete && state.ocr_status == "running"
     );
 
-    Ok(state)
+    state
 }
 
 /// Cancel any in-flight OCR work for the current session.

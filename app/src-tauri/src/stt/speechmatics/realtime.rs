@@ -224,7 +224,7 @@ async fn start_session(
 
     send_start_recognition(
         &mut ws_write,
-        &start_recognition_message(provider, sample_rate, enable_partials),
+        &start_recognition_message(provider, sample_rate, enable_partials, &provider.vocabulary),
         "Speechmatics streaming",
     )
     .await?;
@@ -240,7 +240,7 @@ async fn start_session(
             "endpoint": endpoint,
             "auth": "Authorization: Bearer <redacted>",
             "mode": "concurrent",
-            "start_recognition": start_recognition_message(provider, sample_rate, enable_partials),
+            "start_recognition": start_recognition_message(provider, sample_rate, enable_partials, &[]),
         });
         store.with_current(|log| {
             log.stt_request_json = Some(request_json);
@@ -469,8 +469,9 @@ fn start_recognition_message(
     provider: &SpeechmaticsSttProvider,
     sample_rate: u32,
     enable_partials: bool,
+    vocabulary: &[String],
 ) -> JsonValue {
-    json!({
+    let mut message = json!({
         "message": "StartRecognition",
         "audio_format": {
             "type": "raw",
@@ -483,7 +484,11 @@ fn start_recognition_message(
             "max_delay": 1.0,
             "enable_partials": enable_partials,
         },
-    })
+    });
+    if !vocabulary.is_empty() {
+        message["transcription_config"]["additional_vocab"] = json!(vocabulary);
+    }
+    message
 }
 
 async fn send_start_recognition(
@@ -652,6 +657,23 @@ mod realtime_contract;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vocabulary_is_in_recognition_config_and_can_be_omitted_for_diagnostics() {
+        let provider = SpeechmaticsSttProvider::new("test".into(), None, None);
+        let terms = vec!["Example Name".into()];
+        for partials in [true, false] {
+            let message = start_recognition_message(&provider, 16000, partials, &terms);
+            assert_eq!(
+                message["transcription_config"]["additional_vocab"],
+                json!(terms)
+            );
+            let diagnostic = start_recognition_message(&provider, 16000, partials, &[]);
+            assert!(diagnostic["transcription_config"]
+                .get("additional_vocab")
+                .is_none());
+        }
+    }
 
     #[test]
     fn parse_server_event_classifies_core_messages() {

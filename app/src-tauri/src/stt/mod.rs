@@ -24,6 +24,7 @@ pub(crate) mod streaming;
 #[cfg(test)]
 #[path = "tests/streaming_support.rs"]
 pub(crate) mod streaming_test_support;
+pub(crate) mod vocabulary;
 pub(crate) mod websocket_transport;
 mod whisper_server;
 pub(crate) mod yiddishlabs;

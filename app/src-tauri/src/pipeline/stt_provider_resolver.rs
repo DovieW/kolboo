@@ -518,7 +518,12 @@ pub(super) fn get_or_create_resolved_stt_provider(
 
     let client = stt_provider::build_stt_client(&inner.config.proxy_settings)?;
 
-    let provider = stt_provider::create_cloud_stt_provider(
+    let vocabulary = inner.config.stt_vocabulary.for_model(
+        &provider_id,
+        model.as_deref(),
+        managed_transport_active,
+    );
+    let provider = stt_provider::create_cloud_stt_provider_with_vocabulary(
         client,
         stt_provider::SttProviderParams {
             provider_id,
@@ -534,6 +539,7 @@ pub(super) fn get_or_create_resolved_stt_provider(
             transcription_prompt: inner.config.stt_transcription_prompt.clone(),
             request_log_store: inner.config.request_log_store.clone(),
         },
+        vocabulary,
     )?;
 
     inner.stt_provider_cache.insert(cache_key, provider.clone());

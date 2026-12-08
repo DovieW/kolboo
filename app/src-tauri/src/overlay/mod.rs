@@ -1,27 +1,27 @@
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
-use tauri::{App, AppHandle, Emitter, Listener, Manager};
+use tauri::{App, AppHandle, Emitter, Manager};
 use tauri_utils::config::BackgroundThrottlingPolicy;
 
 use crate::commands;
 use crate::events;
+use crate::get_setting_from_store;
 use crate::pipeline;
-use crate::{get_setting_from_store, OverlayAudioLevelPayload};
 
+#[cfg(desktop)]
+mod frames;
 pub(crate) mod layout;
+#[cfg(target_os = "linux")]
+pub(crate) mod native_hover;
+#[cfg(target_os = "linux")]
+pub(crate) mod native_quick_ask;
+#[cfg(target_os = "linux")]
+pub(crate) mod native_recording;
 
 /// Unknown/busy/error state must not lose its recording or error indicator.
 /// An explicit Never preference remains authoritative even during capture.
 pub(crate) fn may_hide(mode: &str, state: Option<pipeline::PipelineState>) -> bool {
     mode == "never" || (mode == "recording_only" && state == Some(pipeline::PipelineState::Idle))
-}
-
-fn waveform_interval(state: Option<pipeline::PipelineState>) -> Duration {
-    match state {
-        Some(pipeline::PipelineState::Recording) | None => Duration::from_millis(33),
-        _ => Duration::from_secs(5),
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,9 +166,16 @@ fn configure_linux_overlay_stacking(
     window: &tauri::WebviewWindow,
     preset: OverlayWindowPreset,
 ) -> tauri::Result<()> {
+    use gtk::prelude::Cast;
+    let gtk_window = window.gtk_window()?;
+    configure_gtk_overlay_stacking(gtk_window.upcast_ref(), preset);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn configure_gtk_overlay_stacking(gtk_window: &gtk::Window, preset: OverlayWindowPreset) {
     use gtk::prelude::{GtkWindowExt, WidgetExt};
 
-    let gtk_window = window.gtk_window()?;
     let accepts_focus = preset.focusable();
     let type_hint = match preset {
         OverlayWindowPreset::Overlay => gdk::WindowTypeHint::Notification,
@@ -197,123 +204,39 @@ fn configure_linux_overlay_stacking(
             surface.raise();
         }
     });
-
-    Ok(())
 }
 
 /// Backend-driven overlay waveform publisher.
 ///
-/// This avoids browser getUserMedia startup latency and stays aligned with the
-/// actual CPAL capture stream.
+/// Bridge the engine's typed frames into the legacy overlay. The sampler itself
+/// does not depend on the webview or the Tauri event bus.
 #[cfg(desktop)]
 pub(crate) fn spawn_overlay_waveform_publisher(app: &AppHandle) {
-    let app_handle = app.clone();
-    let wake = std::sync::Arc::new(tokio::sync::Notify::new());
-    for event in [
-        events::EVENT_PIPELINE_STATE_CHANGED,
-        events::EVENT_RECORDING_START,
-    ] {
-        let wake = wake.clone();
-        app.listen(event, move |_| wake.notify_one());
+    #[cfg(target_os = "linux")]
+    if native_recording::installed(app) {
+        // GTK draws from the shared meter only while the recording widget is mapped.
+        return;
     }
-    tauri::async_runtime::spawn(async move {
-        let mut last_seq: u64 = 0;
-        let mut last_emit = Instant::now();
-        let mut last_priming_emit: Option<Instant> = None;
 
-        loop {
-            let state = app_handle
-                .try_state::<pipeline::SharedPipeline>()
-                .and_then(|pipeline| pipeline.try_state());
-            // State events wake capture immediately; polling is only a safety net.
-            tokio::select! {
-                _ = tokio::time::sleep(waveform_interval(state)) => {},
-                _ = wake.notified() => {},
-            }
+    let app = app.clone();
+    let (phase, levels, waveform) = app
+        .state::<pipeline::SharedPipeline>()
+        .presentation_sources();
+    tauri::async_runtime::spawn(frames::drive_waveform(
+        phase,
+        move || levels.snapshot(),
+        move || waveform.snapshot(),
+        move |payload| publish_overlay_frame(&app, payload),
+    ));
+}
 
-            let Some(pipeline) = app_handle.try_state::<pipeline::SharedPipeline>() else {
-                continue;
-            };
-
-            // Prefer a non-blocking state check: during pipeline start-up the
-            // mutex may be held while CPAL capture already begins.
-            //
-            // If we can prove we're NOT recording, don't publish. Otherwise,
-            // allow publishing once the meter seq starts moving.
-            if let Some(state) = pipeline.try_state() {
-                if state != pipeline::PipelineState::Recording {
-                    last_seq = 0;
-                    last_priming_emit = None;
-                    continue;
-                }
-            }
-
-            // Read the latest snapshots without locking the pipeline.
-            // Drive emission from the level meter so the overlay stays alive
-            // even if waveform buckets are temporarily unavailable.
-            let levels = pipeline.audio_level_snapshot_fast();
-
-            // If the capture stream has started but we haven't seen a callback yet,
-            // send a one-time "priming" event so the overlay can render immediately
-            // (baseline waveform) instead of waiting for the first buffer.
-            if levels.seq == 0 {
-                // Haven't observed any callbacks yet.
-                // Keep sending priming frames for a short while so the overlay
-                // doesn't miss the first event if its listener registers late.
-                let should_emit = match last_priming_emit {
-                    None => true,
-                    Some(t) => t.elapsed() >= Duration::from_millis(50),
-                };
-                if should_emit {
-                    last_priming_emit = Some(Instant::now());
-                    let payload = OverlayAudioLevelPayload {
-                        seq: 0,
-                        rms: 0.0,
-                        peak: 0.0,
-                        wave_seq: Some(0),
-                        mins: Some(Vec::<f32>::new()),
-                        maxes: Some(Vec::<f32>::new()),
-                    };
-                    if let Some(overlay) = app_handle.get_webview_window("overlay") {
-                        let _ = overlay.emit(events::EVENT_OVERLAY_AUDIO_LEVEL, payload);
-                    } else {
-                        let _ = app_handle.emit(events::EVENT_OVERLAY_AUDIO_LEVEL, payload);
-                    }
-                }
-                continue;
-            }
-
-            if levels.seq == last_seq {
-                continue;
-            }
-            last_seq = levels.seq;
-
-            // Waveform buckets (may be all-zeros early or on some devices).
-            let wave = pipeline.audio_waveform_snapshot_fast();
-
-            // Throttle slightly if needed (defensive).
-            if last_emit.elapsed() < Duration::from_millis(8) {
-                continue;
-            }
-            last_emit = Instant::now();
-
-            // Emit directly to the overlay window when available.
-            // This avoids any ambiguity around app-wide vs window event targets.
-            let payload = OverlayAudioLevelPayload {
-                seq: levels.seq,
-                rms: levels.rms,
-                peak: levels.peak,
-                wave_seq: Some(wave.seq),
-                mins: Some(wave.mins),
-                maxes: Some(wave.maxes),
-            };
-            if let Some(overlay) = app_handle.get_webview_window("overlay") {
-                let _ = overlay.emit(events::EVENT_OVERLAY_AUDIO_LEVEL, payload);
-            } else {
-                let _ = app_handle.emit(events::EVENT_OVERLAY_AUDIO_LEVEL, payload);
-            }
-        }
-    });
+#[cfg(desktop)]
+pub(crate) fn publish_overlay_frame(app: &AppHandle, payload: crate::OverlayAudioLevelPayload) {
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.emit(events::EVENT_OVERLAY_AUDIO_LEVEL, payload);
+    } else {
+        let _ = app.emit(events::EVENT_OVERLAY_AUDIO_LEVEL, payload);
+    }
 }
 
 /// Construct a utility page only when requested. Call from a worker/async
@@ -372,8 +295,6 @@ fn configure_utility_window(
     window: tauri::WebviewWindow,
     preset: OverlayWindowPreset,
 ) -> Result<tauri::WebviewWindow, Box<dyn std::error::Error + Send + Sync>> {
-    #[cfg(all(test, target_os = "linux"))]
-    tests::quick_ask_configuration_barrier(preset);
     #[cfg(target_os = "linux")]
     {
         // Build on the caller's worker, but GTK/GDK objects may only be used
@@ -394,6 +315,7 @@ fn configure_utility_window(
     Ok(window)
 }
 
+#[cfg(any(test, not(target_os = "linux")))]
 pub(crate) fn ensure_hover_window(
     app: &AppHandle,
 ) -> Result<tauri::WebviewWindow, Box<dyn std::error::Error + Send + Sync>> {
@@ -408,24 +330,41 @@ pub(crate) fn ensure_hover_window(
 
 pub(crate) fn ensure_quick_ask_window(
     app: &AppHandle,
-) -> Result<tauri::WebviewWindow, Box<dyn std::error::Error + Send + Sync>> {
-    let state = app.state::<crate::state::AppState>();
-    ensure_utility_window(
-        app,
-        OverlayWindowPreset::QuickAsk,
-        &state.quick_ask_window_creating,
-        &state.quick_ask_frontend_ready_at_ms,
-    )
+) -> Result<tauri::Window, Box<dyn std::error::Error + Send + Sync>> {
+    #[cfg(target_os = "linux")]
+    return native_quick_ask::ensure_window(app);
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let state = app.state::<crate::state::AppState>();
+        ensure_utility_window(
+            app,
+            OverlayWindowPreset::QuickAsk,
+            &state.quick_ask_window_creating,
+            &state.quick_ask_frontend_ready_at_ms,
+        )
+        .map(|window| window.as_ref().window())
+    }
 }
 
-/// Keep only the latency-sensitive recording page resident at startup.
+/// Set up the latency-sensitive recording indicator before the first hotkey.
 pub(crate) fn create_overlay_windows(app: &App) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
+    return native_recording::create(app);
+
+    #[cfg(not(target_os = "linux"))]
+    create_webview_overlay(app)
+}
+
+#[cfg(any(test, not(target_os = "linux")))]
+pub(crate) fn create_webview_overlay(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     // Create overlay window
     let overlay = overlay_window_builder_preset(app, OverlayWindowPreset::Overlay).build()?;
 
     #[cfg(target_os = "linux")]
     {
         configure_linux_overlay_stacking(&overlay, OverlayWindowPreset::Overlay)?;
+        native_hover::follow_parent_visibility(app.handle(), &overlay.gtk_window()?);
     }
 
     #[cfg(target_os = "linux")]
