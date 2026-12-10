@@ -34,6 +34,7 @@ pub struct ElevenLabsSttProvider {
     client: reqwest::Client,
     api_key: String,
     model: String,
+    vocabulary: Vec<String>,
     language_code: Option<String>,
     api_base_url: String,
     request_log_store: Option<RequestLogStore>,
@@ -59,6 +60,7 @@ impl ElevenLabsSttProvider {
             api_key,
             // Default to Scribe v2 so the provider can take the realtime path by default.
             model: model.unwrap_or_else(|| "scribe_v2".to_string()),
+            vocabulary: Vec::new(),
             language_code,
             api_base_url: Self::DEFAULT_ELEVENLABS_API_BASE_URL.to_string(),
             request_log_store: None,
@@ -80,6 +82,7 @@ impl ElevenLabsSttProvider {
             client,
             api_key,
             model: model.unwrap_or_else(|| "scribe_v2".to_string()),
+            vocabulary: Vec::new(),
             language_code,
             api_base_url: Self::DEFAULT_ELEVENLABS_API_BASE_URL.to_string(),
             request_log_store: None,
@@ -208,6 +211,11 @@ impl ElevenLabsSttProvider {
         sample_rate: u32,
     ) -> Result<StreamingSttSession, SttError> {
         realtime::start_streaming_session(self, sample_rate).await
+    }
+
+    pub(crate) fn with_vocabulary(mut self, vocabulary: Vec<String>) -> Self {
+        self.vocabulary = vocabulary;
+        self
     }
 
     pub fn with_request_log_store(mut self, store: Option<RequestLogStore>) -> Self {

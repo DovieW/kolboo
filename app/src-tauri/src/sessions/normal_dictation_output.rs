@@ -150,7 +150,7 @@ fn finalize_request_log_after_output(
     }
 
     if let Some(log_store) = app.try_state::<RequestLogStore>() {
-        log_store.with_current(|log| {
+        log_store.with_current_id(request.request_id.unwrap_or_default(), |log| {
             if log.status == RequestStatus::InProgress {
                 log.complete_success();
             }
@@ -217,7 +217,8 @@ async fn output_text_for_platform(
         let text = output_value.to_owned();
         let owner = session.clone();
         let result = tauri::async_runtime::spawn_blocking(move || {
-            crate::windows_uia::insert::insert_text_with_snapshot(
+            let initial = snapshot.clone();
+            let method = crate::windows_uia::insert::insert_text_with_snapshot(
                 &app_worker,
                 crate::windows_uia::insert::WindowsInsertRequest {
                     text: &text,
@@ -228,7 +229,16 @@ async fn output_text_for_platform(
                     paste_shortcut: output_intent.paste_shortcut(),
                     owner: Some(&owner),
                 },
-            )
+            )?;
+            if output_intent.stop_and_send()
+                && method == crate::windows_uia::types::WindowsInsertMethod::Paste
+            {
+                crate::text::inject::press_enter_after_verified_windows_paste(
+                    &owner,
+                    initial.as_ref(),
+                )?;
+            }
+            Ok::<_, String>(method)
         })
         .await
         .map_err(|_| "Text output worker failed".to_string())

@@ -1191,6 +1191,11 @@ pub fn sync_pipeline_config(app: AppHandle) -> CommandResult<()> {
         stt_language,
         stt_input_mode: loaded_model_settings.stt_input_mode,
         stt_transcription_prompt,
+        stt_vocabulary: crate::app_shared::get_setting_from_store(
+            &app,
+            "stt_vocabulary",
+            Default::default(),
+        ),
         whisper_server_base_url,
         max_duration_secs: 300.0,
         retry_config: RetryConfig::default(),

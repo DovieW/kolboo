@@ -33,6 +33,7 @@ pub struct OpenAiSttProvider {
     client: reqwest::Client,
     api_key: String,
     model: String,
+    vocabulary: Vec<String>,
     default_prompt: Option<String>,
     default_language: Option<String>,
     api_base_url: String,
@@ -66,6 +67,7 @@ impl OpenAiSttProvider {
             client,
             api_key,
             model: model.unwrap_or_else(|| "gpt-4o-audio-preview".to_string()),
+            vocabulary: Vec::new(),
             default_prompt: default_prompt
                 .as_deref()
                 .map(str::trim)
@@ -92,6 +94,7 @@ impl OpenAiSttProvider {
             client,
             api_key,
             model: model.unwrap_or_else(|| "gpt-4o-audio-preview".to_string()),
+            vocabulary: Vec::new(),
             default_prompt: default_prompt
                 .as_deref()
                 .map(str::trim)
@@ -134,6 +137,11 @@ impl OpenAiSttProvider {
 
     fn normalize_language(language: Option<String>) -> Option<String> {
         language::normalize_language_code(language)
+    }
+
+    pub(crate) fn with_vocabulary(mut self, vocabulary: Vec<String>) -> Self {
+        self.vocabulary = vocabulary;
+        self
     }
 
     pub fn with_request_log_store(mut self, store: Option<RequestLogStore>) -> Self {
@@ -235,6 +243,7 @@ impl OpenAiSttProvider {
             &self.model,
             clamped_prompt.as_deref(),
             language,
+            &self.vocabulary,
             self.request_log_store.as_ref(),
             |rb| {
                 openai_compat::with_managed_selection(

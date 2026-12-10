@@ -10,6 +10,7 @@ mod elevenlabs;
 mod fireworks;
 mod groq;
 mod http;
+pub(crate) mod ivritai;
 pub(crate) mod language;
 #[cfg(test)]
 #[path = "tests/managed_selection.rs"]
@@ -23,6 +24,7 @@ pub(crate) mod streaming;
 #[cfg(test)]
 #[path = "tests/streaming_support.rs"]
 pub(crate) mod streaming_test_support;
+pub(crate) mod vocabulary;
 pub(crate) mod websocket_transport;
 mod whisper_server;
 pub(crate) mod yiddishlabs;

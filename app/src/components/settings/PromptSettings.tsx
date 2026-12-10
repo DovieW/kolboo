@@ -2,6 +2,7 @@ import { Accordion, Button, Group, Loader, Select, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatErrorMessage } from "../../lib/formatError";
+import { VocabularySettings } from "./prompt/VocabularySettings";
 import { EMBEDDING_MODELS, type ModelOption } from "../../lib/modelOptions";
 import {
 	useAvailableProviders,
@@ -377,6 +378,7 @@ export function PromptSettings({
 	const {
 		effectiveSttProvider,
 		effectiveSttModel,
+		sttUsesManaged,
 		effectiveLlmProvider,
 		effectiveLlmModel,
 		effectiveQuickAskProvider,
@@ -1153,6 +1155,13 @@ export function PromptSettings({
 				localProfileSttTimeout={localProfileSttTimeout}
 				onSttTimeoutChange={handleSttTimeoutChange}
 				onSttTimeoutBlur={handleSttTimeoutBlur}
+				vocabularyEditor={<VocabularySettings
+					key={JSON.stringify([effectiveSttProvider, effectiveSttModel, sttUsesManaged])}
+					provider={effectiveSttProvider}
+					model={effectiveSttModel}
+					managed={sttUsesManaged}
+					saved={settings?.stt_vocabulary}
+				/>}
 				sttPromptSupported={sttPromptSupported}
 				sttPromptDisabledReason={sttPromptDisabledReason}
 				sttPromptMaxChars={promptMaxChars}

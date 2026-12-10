@@ -35,8 +35,12 @@ use quick_ask_hold::{handle_quick_ask_hold_shortcut_event, QuickAskHoldShortcutS
 use quick_ask_toggle::{handle_quick_ask_toggle_shortcut_event, QuickAskToggleShortcutSource};
 #[cfg(desktop)]
 pub(crate) use retry_last::spawn_retry_last_recording_and_output;
+#[cfg(target_os = "linux")]
+pub(crate) use retry_last::spawn_retry_recording_and_output;
 #[cfg(desktop)]
-use toggle_recording::{handle_toggle_shortcut_event, ToggleShortcutSource};
+use toggle_recording::{
+    handle_stop_and_send_shortcut_event, handle_toggle_shortcut_event, ToggleShortcutSource,
+};
 #[cfg(all(desktop, target_os = "linux"))]
 pub(crate) use wayland::{
     register_hotkey_cards as register_wayland_hotkey_cards,
@@ -546,6 +550,7 @@ pub fn handle_shortcut_event(app: &AppHandle, shortcut: &Shortcut, event: &Short
 
     let action = [
         HotkeyAction::Toggle,
+        HotkeyAction::StopAndSend,
         HotkeyAction::Hold,
         HotkeyAction::PasteLast,
         HotkeyAction::Retry,
@@ -590,6 +595,15 @@ pub(crate) fn handle_hotkey_action_event(app: &AppHandle, action: HotkeyAction, 
             &state,
             is_down,
             ToggleShortcutSource::Global,
+            sound_enabled,
+            audio_cue,
+            playing_audio_handling,
+        );
+    } else if action == HotkeyAction::StopAndSend {
+        handle_stop_and_send_shortcut_event(
+            app,
+            &state,
+            is_down,
             sound_enabled,
             audio_cue,
             playing_audio_handling,
@@ -652,6 +666,19 @@ pub(crate) fn handle_modifier_key_event(
     let hotkey_debug = crate::windows_modifier_hotkeys::hotkey_debug_runtime_enabled();
 
     let cards = get_hotkey_cards_from_store(app);
+    if cards
+        .iter()
+        .any(|card| card.kind == HotkeyAction::StopAndSend && card_matches_modifier_only(card, key))
+    {
+        if suppress_release_actions {
+            if let Ok(mut pressed) = state.stop_and_send_pressed_epoch.lock() {
+                *pressed = None;
+            }
+        } else {
+            handle_hotkey_action_event(app, HotkeyAction::StopAndSend, is_down);
+        }
+        return;
+    }
     if cards
         .iter()
         .any(|card| card.kind == HotkeyAction::ShowWindow && card_matches_modifier_only(card, key))

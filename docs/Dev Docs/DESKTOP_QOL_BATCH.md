@@ -141,6 +141,42 @@ The refreshed debug-profile Debian package built in 50.3 seconds; its contents
 include both the visible Kolboo launcher and hidden matching portal identity.
 It is an installable development package, not a published release artifact.
 
+## Resident-window lifecycle — 2026-11-17
+
+Tray-only startup no longer creates a hidden main webview. First-run onboarding
+and the Show on launch preference still open it; tray activation, the Show Window
+shortcut and second-instance activation share the same single-flight creation
+path. Each creation uses the configured window options and installs both geometry
+persistence and close behavior. Close-to-tray still destroys the main page, as it
+did before this change; the Exit preference exits on recreated windows too.
+
+On Linux, startup preloads a native GTK recording widget without attaching a
+webview. The pipeline drives its visibility and phase; it draws the waveform
+locally only while recording. Tray startup therefore does not create a webview
+unless onboarding or Show on launch opens the main window. The main window
+still uses a webview when opened. Windows and macOS retain the
+preloaded recording webview.
+
+On Linux, the preset hover opens a native GTK
+picker alongside the recording widget without taking foreground focus. It reads
+the active profile and one-shot preset when opened, has no polling, and releases
+the picker when it closes. Windows and macOS still create the preset webview on
+demand and retain it after first use. Linux Quick Ask opens a native GTK panel
+only when a question is ready, and destroys it on dismissal. It replays the
+current request's latest answer, coalesces streaming repaints, and keeps Copy
+explicit. GTK displays selectable plain text rather than rendering Markdown or
+opening generated links. Escape closes the focused panel, and click-away
+dismissal follows the saved preference. Windows and macOS keep the existing
+Quick Ask webview. Native utility construction stays off synchronous Windows
+event handlers; Linux widget construction runs on the GTK thread.
+
+Tauri's background-throttling setting does not implement suspension on Linux or
+Windows. Resource improvements therefore come from avoiding unused pages and
+hidden work, not from claiming browser suspension on those platforms. Native
+acceptance should include tray-only/first-run launch, repeated open/close, F3
+recording/error/retry, hover enter/leave and preset selection, and cold Quick Ask
+streaming/dismissal across the supported monitor/DPI configurations.
+
 ## Main-window sizing and persistence — 2026-09-30
 
 The IdeaPad's main window was 1280 physical pixels wide while XSettings exposed

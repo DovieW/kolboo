@@ -22,6 +22,7 @@ describe("settings runtime sync policy", () => {
 		"stt_use_managed_inference",
 		"stt_language",
 		"stt_transcription_prompt",
+		"stt_vocabulary",
 		"stt_live_output",
 		"stt_simulated_streaming",
 		"stt_timeout_seconds",

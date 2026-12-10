@@ -45,6 +45,14 @@ pub(crate) fn create_cloud_stt_provider(
     client: Client,
     params: SttProviderParams,
 ) -> Result<Arc<dyn SttProvider>, PipelineError> {
+    create_cloud_stt_provider_with_vocabulary(client, params, Vec::new())
+}
+
+pub(super) fn create_cloud_stt_provider_with_vocabulary(
+    client: Client,
+    params: SttProviderParams,
+    vocabulary: Vec<String>,
+) -> Result<Arc<dyn SttProvider>, PipelineError> {
     let SttProviderParams {
         provider_id,
         model,
@@ -67,6 +75,21 @@ pub(crate) fn create_cloud_stt_provider(
         .map(|url| url.trim().to_string())
         .filter(|url| !url.is_empty());
 
+    if provider_id == "ivritai" {
+        let gateway = managed_gateway_url.ok_or_else(|| {
+            PipelineError::Config("ivritAI requires an explicit Kolboo Managed connection".into())
+        })?;
+        if model.as_deref() != Some(crate::stt::ivritai::MODEL) {
+            return Err(PipelineError::Config("Unsupported ivritAI model".into()));
+        }
+        return Ok(Arc::new(crate::stt::ivritai::IvritAiSttProvider {
+            client,
+            gateway,
+            token: api_key,
+            prompt: transcription_prompt,
+        }));
+    }
+
     let adapter = stt_cloud_adapters::adapter_for(provider_id.as_str())
         .ok_or_else(|| PipelineError::Config(format!("Unknown STT provider: {}", provider_id)))?;
 
@@ -84,6 +107,7 @@ pub(crate) fn create_cloud_stt_provider(
             proxy_settings,
             managed_gateway_url,
             transcription_prompt,
+            vocabulary,
             request_log_store,
         });
 

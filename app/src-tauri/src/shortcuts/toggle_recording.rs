@@ -13,11 +13,12 @@ use tauri::{AppHandle, Manager};
 
 use crate::audio;
 use crate::audio_mute::AudioMuteManager;
+use crate::core::recording::start_recording_with_origin;
 use crate::core::recording::PlayingAudioHandling;
 use crate::emit_system_event;
 use crate::pipeline::{self, PipelineState};
 use crate::state::AppState;
-use crate::{start_recording, stop_recording};
+use crate::{stop_recording, stop_recording_with_output_action};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ToggleShortcutSource<'a> {
@@ -244,14 +245,14 @@ pub(crate) fn handle_toggle_shortcut_event(
             match release {
                 ToggleReleaseDecision::StartRecording => {
                     let label = source.label();
-                    start_recording(
+                    start_recording_with_origin(
                         app,
                         state,
                         sound_enabled,
                         audio_cue,
                         &audio_mute_manager,
                         playing_audio_handling,
-                        label.as_ref(),
+                        (label.as_ref(), true),
                     );
                 }
                 ToggleReleaseDecision::StopRecording => {
@@ -277,9 +278,75 @@ pub(crate) fn handle_toggle_shortcut_event(
     }
 }
 
+/// Only release a key that was pressed during this exact toggled dictation.
+fn stop_and_send_event(
+    pressed: &mut Option<u64>,
+    is_down: bool,
+    active_toggle: Option<u64>,
+) -> bool {
+    if is_down {
+        *pressed = active_toggle;
+        false
+    } else {
+        pressed
+            .take()
+            .is_some_and(|epoch| Some(epoch) == active_toggle)
+    }
+}
+
+pub(crate) fn handle_stop_and_send_shortcut_event(
+    app: &AppHandle,
+    state: &AppState,
+    is_down: bool,
+    sound_enabled: bool,
+    audio_cue: audio::AudioCue,
+    playing_audio_handling: PlayingAudioHandling,
+) {
+    let active_toggle = app
+        .try_state::<pipeline::SharedPipeline>()
+        .and_then(|pipeline| {
+            if !state.is_recording.load(Ordering::SeqCst)
+                || pipeline.state() != PipelineState::Recording
+            {
+                return None;
+            }
+            let epoch = pipeline.session_epoch()?;
+            let owner = state.toggle_recording_epoch.lock().ok()?;
+            (*owner == Some(epoch)).then_some(epoch)
+        });
+    let stop = state
+        .stop_and_send_pressed_epoch
+        .lock()
+        .is_ok_and(|mut pressed| stop_and_send_event(&mut pressed, is_down, active_toggle));
+    if stop {
+        stop_recording_with_output_action(
+            app,
+            state,
+            sound_enabled,
+            audio_cue,
+            &app.try_state::<AudioMuteManager>(),
+            playing_audio_handling,
+            ("Stop and Send", true),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_and_send_release_requires_the_exact_toggled_session() {
+        let mut pressed = None;
+        assert!(!stop_and_send_event(&mut pressed, true, None));
+        assert!(!stop_and_send_event(&mut pressed, false, Some(3)));
+        assert!(!stop_and_send_event(&mut pressed, true, Some(3)));
+        assert!(!stop_and_send_event(&mut pressed, false, Some(4)));
+        assert!(!stop_and_send_event(&mut pressed, true, Some(4)));
+        assert!(!stop_and_send_event(&mut pressed, true, Some(4)));
+        assert!(stop_and_send_event(&mut pressed, false, Some(4)));
+        assert!(!stop_and_send_event(&mut pressed, false, Some(4)));
+    }
 
     #[test]
     fn global_toggle_press_only_latches() {

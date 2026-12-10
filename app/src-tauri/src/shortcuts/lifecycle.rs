@@ -259,6 +259,7 @@ fn card_matches_modifier_only(card: &HotkeyShortcutCard, key: &str) -> bool {
 fn hotkey_action_label(action: HotkeyAction) -> &'static str {
     match action {
         HotkeyAction::Toggle => "Toggle",
+        HotkeyAction::StopAndSend => "StopAndSend",
         HotkeyAction::Hold => "Hold",
         HotkeyAction::PasteLast => "PasteLast",
         HotkeyAction::Retry => "Retry",
@@ -292,5 +293,21 @@ mod tests {
         assert_eq!(registrations.len(), 1);
         assert_eq!(registrations[0].action, HotkeyAction::ShowWindow);
         assert_eq!(hotkey_action_label(registrations[0].action), "ShowWindow");
+    }
+
+    #[test]
+    fn stop_and_send_f4_is_distinct_from_toggle() {
+        let cards = [HotkeyShortcutCard {
+            id: "send".into(),
+            kind: HotkeyAction::StopAndSend,
+            hotkey: Some(HotkeyConfig {
+                modifiers: vec![],
+                key: "F4".into(),
+            }),
+        }];
+        let registrations = collect_global_shortcuts(&cards);
+        assert_eq!(registrations.len(), 1);
+        assert_eq!(registrations[0].action, HotkeyAction::StopAndSend);
+        assert_eq!(hotkey_action_label(registrations[0].action), "StopAndSend");
     }
 }

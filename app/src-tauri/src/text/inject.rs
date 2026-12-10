@@ -108,6 +108,29 @@ fn maybe_hit_enter(enigo: &mut Enigo, hit_enter: bool) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn press_enter_after_verified_windows_paste(
+    session: &OutputSession,
+    initial: Option<&crate::windows_uia::types::WindowsTextTargetSnapshot>,
+) -> Result<(), String> {
+    run_with_output_injection_lock(|| {
+        let current = crate::windows_uia::snapshot::capture_focused_snapshot()?;
+        if !initial.is_some_and(|initial| {
+            crate::windows_uia::target_match::target_matches(initial, &current)
+        }) || current.is_password == Some(true)
+        {
+            return Err(
+                "Enter was skipped because the paste target changed or could not be verified"
+                    .into(),
+            );
+        }
+        session.ensure_current()?;
+        new_keyboard()?
+            .key(Key::Return, Direction::Click)
+            .map_err(|error| error.to_string())
+    })
+}
+
 /// Output mode for transcribed text
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum OutputMode {

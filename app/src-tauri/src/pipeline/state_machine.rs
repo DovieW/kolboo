@@ -24,6 +24,14 @@ pub enum PipelineState {
     Error,
 }
 
+/// Latest engine state for presentation clients. This carries no transcript,
+/// provider, or account information and is independent of the window runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PresentationPhase {
+    pub(crate) session_epoch: u64,
+    pub(crate) state: PipelineState,
+}
+
 impl PipelineState {
     /// Check if this state allows starting a new recording
     pub fn can_start_recording(&self) -> bool {

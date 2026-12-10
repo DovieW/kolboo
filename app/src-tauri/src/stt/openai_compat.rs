@@ -32,6 +32,7 @@ pub(super) fn wav_transcription_form(
     model: &str,
     prompt: Option<&str>,
     language: Option<&str>,
+    vocabulary: &[String],
 ) -> Result<multipart::Form, SttError> {
     let part = multipart::Part::bytes(audio.to_vec())
         .file_name("audio.wav")
@@ -58,6 +59,9 @@ pub(super) fn wav_transcription_form(
         form = form.text(field, language);
     }
 
+    for term in vocabulary {
+        form = form.text("keywords[]", term.clone());
+    }
     Ok(form)
 }
 
@@ -73,6 +77,7 @@ pub(super) async fn transcribe_wav_multipart_openai_compat<BuildRequest, MapNetw
     model: &str,
     prompt: Option<&str>,
     language: Option<&str>,
+    vocabulary: &[String],
     request_log_store: Option<&RequestLogStore>,
     build_request: BuildRequest,
     map_network_error: MapNetworkError,
@@ -118,7 +123,7 @@ where
         });
     }
 
-    let form = wav_transcription_form(audio, model, prompt, language)?;
+    let form = wav_transcription_form(audio, model, prompt, language, vocabulary)?;
 
     let response = crate::http::with_cloudflare_access_headers_if_target(
         build_request(client.post(endpoint)),
@@ -137,6 +142,15 @@ where
 
     if !response.status().is_success() {
         let status = response.status();
+        if provider == "ivritai" {
+            return Err(SttError::Api(format!(
+                "ivritAI could not transcribe this recording ({}).",
+                status
+            )));
+        }
+        if !vocabulary.is_empty() {
+            return Err(SttError::Api(format!("{api_error_label} ({status})")));
+        }
         let error_text = response
             .text()
             .await

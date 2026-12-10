@@ -1,5 +1,11 @@
 # Hotkeys / Shortcuts (Global)
 
+In **Settings → Hotkeys**, add **Stop and Send** and assign a key. It stops
+an active Toggle Recording dictation, transcribes and pastes it normally, then
+presses Enter after paste. It does not start recordings, submit previous text,
+or send Enter for clipboard-only, failed, empty, or already live-pasted results.
+It is unbound by default; keep focus in the target field until delivery completes.
+
 This repo is a **Tauri (Rust) backend + React/TS frontend** desktop app.
 
 Hotkeys are “full stack”:

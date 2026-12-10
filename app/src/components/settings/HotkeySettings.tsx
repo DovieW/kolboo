@@ -39,6 +39,11 @@ const HOTKEY_TYPE_OPTIONS: Array<{
 		description: "Press once to start recording, press again to stop",
 	},
 	{
+		value: "stop_and_send",
+		label: "Stop and Send",
+		description: "Stop a toggled dictation, paste the result, then press Enter",
+	},
+	{
 		value: "hold",
 		label: "Hold to Record",
 		description: "Hold to record, release to stop",

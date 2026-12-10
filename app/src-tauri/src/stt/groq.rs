@@ -143,6 +143,7 @@ impl SttProvider for GroqSttProvider {
             &self.model,
             prompt.as_deref(),
             language,
+            &[],
             self.request_log_store.as_ref(),
             |rb| {
                 openai_compat::with_managed_selection(

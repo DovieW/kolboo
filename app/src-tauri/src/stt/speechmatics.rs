@@ -36,6 +36,7 @@ use std::io::Cursor;
 pub struct SpeechmaticsSttProvider {
     api_key: String,
     operating_point: String,
+    vocabulary: Vec<String>,
     language: String,
     request_log_store: Option<RequestLogStore>,
     proxy_settings: ProxySettings,
@@ -54,12 +55,18 @@ impl SpeechmaticsSttProvider {
         Self {
             api_key,
             operating_point: model.unwrap_or_else(|| "enhanced".to_string()),
+            vocabulary: Vec::new(),
             language: Self::normalize_language(language),
             request_log_store: None,
             proxy_settings: ProxySettings::default(),
             batch_ws_url: realtime::DEFAULT_WS_URL.into(),
             streaming_ws_url: realtime::STREAMING_WS_URL.into(),
         }
+    }
+
+    pub(crate) fn with_vocabulary(mut self, vocabulary: Vec<String>) -> Self {
+        self.vocabulary = vocabulary;
+        self
     }
 
     pub fn with_request_log_store(mut self, store: Option<RequestLogStore>) -> Self {

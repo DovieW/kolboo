@@ -21,6 +21,7 @@ pub(super) struct CloudSttProviderBuildContext {
     pub proxy_settings: ProxySettings,
     pub managed_gateway_url: Option<String>,
     pub transcription_prompt: Option<String>,
+    pub vocabulary: Vec<String>,
     pub request_log_store: Option<RequestLogStore>,
 }
 
@@ -115,6 +116,7 @@ fn build_openai(ctx: CloudSttProviderBuildContext) -> Arc<dyn SttProvider> {
         proxy_settings,
         managed_gateway_url,
         transcription_prompt,
+        vocabulary,
         request_log_store,
         ..
     } = ctx;
@@ -134,6 +136,7 @@ fn build_openai(ctx: CloudSttProviderBuildContext) -> Arc<dyn SttProvider> {
 
     Arc::new(
         provider
+            .with_vocabulary(vocabulary)
             .with_proxy_settings(proxy_settings)
             .with_request_log_store(request_log_store),
     )
@@ -236,6 +239,7 @@ fn build_elevenlabs(ctx: CloudSttProviderBuildContext) -> Arc<dyn SttProvider> {
         api_key,
         proxy_settings,
         managed_gateway_url,
+        vocabulary,
         request_log_store,
         ..
     } = ctx;
@@ -249,6 +253,7 @@ fn build_elevenlabs(ctx: CloudSttProviderBuildContext) -> Arc<dyn SttProvider> {
 
     Arc::new(
         provider
+            .with_vocabulary(vocabulary)
             .with_proxy_settings(proxy_settings)
             .with_request_log_store(request_log_store),
     )
@@ -262,6 +267,7 @@ fn build_assemblyai(ctx: CloudSttProviderBuildContext) -> Arc<dyn SttProvider> {
         api_key,
         proxy_settings,
         managed_gateway_url,
+        vocabulary,
         request_log_store,
         ..
     } = ctx;
@@ -275,6 +281,7 @@ fn build_assemblyai(ctx: CloudSttProviderBuildContext) -> Arc<dyn SttProvider> {
 
     Arc::new(
         provider
+            .with_vocabulary(vocabulary)
             .with_proxy_settings(proxy_settings)
             .with_request_log_store(request_log_store),
     )
@@ -286,12 +293,14 @@ fn build_speechmatics(ctx: CloudSttProviderBuildContext) -> Arc<dyn SttProvider>
         language,
         api_key,
         proxy_settings,
+        vocabulary,
         request_log_store,
         ..
     } = ctx;
 
     Arc::new(
         crate::stt::SpeechmaticsSttProvider::new(api_key, model, language)
+            .with_vocabulary(vocabulary)
             .with_proxy_settings(proxy_settings)
             .with_request_log_store(request_log_store),
     )
@@ -305,6 +314,7 @@ fn build_deepgram(ctx: CloudSttProviderBuildContext) -> Arc<dyn SttProvider> {
         api_key,
         proxy_settings,
         managed_gateway_url,
+        vocabulary,
         request_log_store,
         ..
     } = ctx;
@@ -318,6 +328,7 @@ fn build_deepgram(ctx: CloudSttProviderBuildContext) -> Arc<dyn SttProvider> {
 
     Arc::new(
         provider
+            .with_vocabulary(vocabulary)
             .with_proxy_settings(proxy_settings)
             .with_request_log_store(request_log_store),
     )
@@ -337,6 +348,7 @@ mod tests {
             proxy_settings: ProxySettings::default(),
             managed_gateway_url: Some("https://managed.example.test".to_string()),
             transcription_prompt: Some("keep punctuation".to_string()),
+            vocabulary: Vec::new(),
             request_log_store: None,
         }
     }
@@ -371,5 +383,23 @@ mod tests {
         let elevenlabs = adapter_for("elevenlabs").unwrap().build(context);
         assert_eq!(elevenlabs.name(), "elevenlabs");
         assert!(elevenlabs.supports_streaming());
+    }
+
+    #[test]
+    fn vocabulary_adapters_preserve_the_selected_model_transport() {
+        for (id, model, requires_streaming) in [
+            ("assemblyai", "universal-3-6-pro", true),
+            ("deepgram", "nova-3", false),
+            ("speechmatics", "enhanced", false),
+        ] {
+            let mut context = test_context();
+            context.model = Some(model.into());
+            context.managed_gateway_url = None;
+            context.vocabulary = vec!["Example Name".into()];
+            let provider = adapter_for(id).unwrap().build(context);
+            assert_eq!(provider.name(), id);
+            assert!(provider.supports_streaming());
+            assert_eq!(provider.requires_streaming(), requires_streaming);
+        }
     }
 }

@@ -2,6 +2,42 @@ use super::*;
 use futures_util::{SinkExt, StreamExt};
 
 #[tokio::test]
+#[allow(clippy::result_large_err)]
+async fn vocabulary_is_in_stream_handshake_but_not_request_diagnostics() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        tokio_tungstenite::accept_hdr_async(
+            socket,
+            |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
+                assert!(request
+                    .uri()
+                    .query()
+                    .unwrap()
+                    .contains("keyterm=Private+fixture"));
+                Ok(response)
+            },
+        )
+        .await
+        .unwrap()
+    });
+    let store = RequestLogStore::new();
+    store.start_request("deepgram".into(), None);
+    let provider = DeepgramSttProvider::new("test".into(), Some("nova-3".into()), None)
+        .with_api_base_url(format!("http://{address}"))
+        .with_vocabulary(vec!["Private fixture".into()])
+        .with_request_log_store(Some(store.clone()));
+    let stream = start_streaming_session(&provider, 16000).await.unwrap();
+    let log = store.get_logs(None);
+    let request = log[0].stt_request_json.as_ref().unwrap();
+    assert_eq!(request["endpoint"], format!("ws://{address}/v1/listen"));
+    assert!(!request.to_string().contains("Private"));
+    drop(stream);
+    drop(peer.await.unwrap());
+}
+
+#[tokio::test]
 async fn overlapping_final_ranges_fail_the_actual_session() {
     let (write, read, mut peer) = crate::stt::streaming_test_support::peers().await;
     let (audio, input) = mpsc::channel(1);

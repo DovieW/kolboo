@@ -170,6 +170,7 @@ impl SttProvider for AquavoiceSttProvider {
             &self.model,
             prompt.as_deref(),
             language,
+            &[],
             self.request_log_store.as_ref(),
             |rb| rb.bearer_auth(&self.api_key),
             |e| SttError::NetworkMessage(Self::network_error_message(&endpoint, &e)),

@@ -762,6 +762,7 @@ export const tauriSettingsAPI = {
 			),
 			stt_transcription_prompt:
 				(await store.get<string | null>("stt_transcription_prompt")) ?? null,
+			stt_vocabulary: await store.get<AppSettings["stt_vocabulary"]>("stt_vocabulary"),
 			stt_use_managed_inference: await readSettingValue(
 				"stt_use_managed_inference",
 				DEFAULT_SETTINGS_VALUES.stt_use_managed_inference,
@@ -1471,6 +1472,10 @@ export const tauriSettingsAPI = {
 	async updateSTTLanguage(language: string): Promise<void> {
 		const normalized = normalizeSttLanguage(language, DEFAULT_STT_LANGUAGE);
 		await applySettingsPatch({ patch: { stt_language: normalized } });
+	},
+
+	async updateSTTVocabulary(vocabulary: NonNullable<AppSettings["stt_vocabulary"]>): Promise<void> {
+		await applySettingsPatch({ patch: { stt_vocabulary: vocabulary } });
 	},
 
 	async updateSTTTranscriptionPrompt(prompt: string | null): Promise<void> {

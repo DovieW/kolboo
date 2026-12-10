@@ -63,6 +63,7 @@ pub struct PipelineConfig {
     ///
     /// Applied by STT providers that support prompting (currently OpenAI transcription endpoint models).
     pub stt_transcription_prompt: Option<String>,
+    pub stt_vocabulary: crate::stt::vocabulary::Vocabulary,
 
     /// Base URL for an OpenAI-compatible Whisper transcription server.
     ///
@@ -214,6 +215,7 @@ impl Default for PipelineConfig {
             stt_language: Some(default_values::DEFAULT_STT_LANGUAGE.to_string()),
             stt_input_mode: crate::settings::SttInputMode::Auto,
             stt_transcription_prompt: None,
+            stt_vocabulary: Default::default(),
             whisper_server_base_url: None,
             retry_config: RetryConfig::default(),
             vad_config: VadAutoStopConfig::default(),

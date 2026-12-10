@@ -60,7 +60,9 @@ mod stt_flow;
 pub(crate) mod stt_provider;
 mod stt_provider_resolver;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use tests::native_capture_health;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use tests::native_completed_upload_retry;
 #[cfg(all(test, target_os = "linux"))]
@@ -97,6 +99,7 @@ pub(crate) fn normalize_stt_language_setting(raw: Option<String>) -> Option<Stri
 }
 
 pub use state_machine::PipelineState;
+pub(crate) use state_machine::PresentationPhase;
 pub use types::{LlmNotAttemptedReason, LlmOutcome, PipelineError, TranscriptionResult};
 
 use profile_matcher::select_profile_for_program_path;
@@ -235,6 +238,7 @@ struct PipelineInner {
     /// Injected embeddings provider for testing (bypasses real API calls).
     injected_embeddings_provider: Option<Arc<dyn crate::embeddings::EmbeddingsProvider>>,
     state: PipelineState,
+    presentation_phase: tokio::sync::watch::Sender<PresentationPhase>,
     config: PipelineConfig,
     config_revision: u64,
     recording_revision: u64,
@@ -354,7 +358,10 @@ impl PipelineInner {
 
     fn transition_to(&mut self, next: PipelineState, context: &str) {
         if self.state.can_transition_to(next) {
-            self.state = next;
+            self.publish_phase(next);
+            crate::runtime_diagnostics::record(crate::runtime_diagnostics::Event::Phase(
+                next.into(),
+            ));
             return;
         }
 
@@ -362,6 +369,21 @@ impl PipelineInner {
             "Invalid pipeline state transition {:?} -> {:?} ({})",
             self.state, next, context
         ));
+    }
+
+    fn publish_phase(&mut self, state: PipelineState) {
+        self.state = state;
+        let phase = PresentationPhase {
+            session_epoch: self.session_epoch,
+            state,
+        };
+        self.presentation_phase.send_if_modified(|current| {
+            if *current == phase {
+                return false;
+            }
+            *current = phase;
+            true
+        });
     }
     fn local_whisper_model_key_for_cache(&self) -> String {
         #[cfg(feature = "local-whisper")]
@@ -460,6 +482,10 @@ impl PipelineInner {
             llm_provider_cache: HashMap::new(),
             injected_embeddings_provider: None,
             state: PipelineState::Idle,
+            presentation_phase: tokio::sync::watch::Sender::new(PresentationPhase {
+                session_epoch: 0,
+                state: PipelineState::Idle,
+            }),
             config: config.clone(),
             config_revision: 0,
             recording_revision: 0,
@@ -623,7 +649,13 @@ impl PipelineInner {
     fn set_error(&mut self, msg: &str) {
         self.clear_recording_snapshot();
         log::error!("Pipeline error: {}", msg);
-        self.state = PipelineState::Error;
+        self.publish_phase(PipelineState::Error);
+        crate::runtime_diagnostics::record(crate::runtime_diagnostics::Event::Phase(
+            crate::runtime_diagnostics::Phase::Error,
+        ));
+        crate::runtime_diagnostics::record(crate::runtime_diagnostics::Event::Failure(
+            crate::runtime_diagnostics::Failure::Pipeline,
+        ));
         if let Some(token) = self.cancel_token.take() {
             token.cancel();
         }
@@ -699,6 +731,7 @@ impl transcription_flow::TranscriptionCallbacks for PipelineCallbacks {
 #[derive(Clone)]
 pub struct SharedPipeline {
     inner: Arc<Mutex<PipelineInner>>,
+    presentation_phase: tokio::sync::watch::Receiver<PresentationPhase>,
     level_meter: crate::audio_capture::SharedAudioLevelMeter,
     waveform_meter: crate::audio_capture::SharedAudioWaveformMeter,
     embedding_cache: Arc<Mutex<HashMap<String, Vec<f32>>>>,
@@ -783,10 +816,14 @@ impl SharedPipeline {
 
     /// Create a new shared pipeline
     pub fn new(config: PipelineConfig) -> Self {
-        let inner = PipelineInner::new(config);
+        Self::from_inner(PipelineInner::new(config))
+    }
+
+    fn from_inner(inner: PipelineInner) -> Self {
         let level_meter = inner.audio_capture.shared_level_meter();
         let waveform_meter = inner.audio_capture.shared_waveform_meter();
         Self {
+            presentation_phase: inner.presentation_phase.subscribe(),
             inner: Arc::new(Mutex::new(inner)),
             level_meter,
             waveform_meter,
@@ -800,18 +837,23 @@ impl SharedPipeline {
     #[cfg(test)]
     #[allow(dead_code)]
     fn new_for_tests(config: PipelineConfig, audio_capture: Box<dyn AudioCaptureBackend>) -> Self {
-        let inner = PipelineInner::new_with_audio_capture(config, audio_capture);
-        let level_meter = inner.audio_capture.shared_level_meter();
-        let waveform_meter = inner.audio_capture.shared_waveform_meter();
-        Self {
-            inner: Arc::new(Mutex::new(inner)),
-            level_meter,
-            waveform_meter,
-            embedding_cache: Arc::new(Mutex::new(HashMap::new())),
-            app_handle: Arc::new(Mutex::new(None)),
-            session_preset_lock: Arc::new(Mutex::new(None)),
-            session_profile_override: Arc::new(Mutex::new(None)),
-        }
+        Self::from_inner(PipelineInner::new_with_audio_capture(config, audio_capture))
+    }
+
+    /// A view can sample meters and observe phase changes without holding an
+    /// engine lock or keeping the recording backend alive after shutdown.
+    pub(crate) fn presentation_sources(
+        &self,
+    ) -> (
+        tokio::sync::watch::Receiver<PresentationPhase>,
+        crate::audio_capture::SharedAudioLevelMeter,
+        crate::audio_capture::SharedAudioWaveformMeter,
+    ) {
+        (
+            self.presentation_phase.clone(),
+            self.level_meter.clone(),
+            self.waveform_meter.clone(),
+        )
     }
 
     /// Test-only seam: inject an STT provider into the pipeline cache so we can run
@@ -1096,6 +1138,20 @@ impl SharedPipeline {
         Ok(seconds)
     }
 
+    /// A stale health watcher cannot stop a newer recording. Busy transitions
+    /// are retried rather than blocking an executor thread on startup/cleanup.
+    pub(crate) fn capture_failed_for_epoch(&self, epoch: u64) -> Option<bool> {
+        let inner = match self.inner.try_lock() {
+            Ok(inner) => inner,
+            Err(std::sync::TryLockError::WouldBlock) => return Some(false),
+            Err(std::sync::TryLockError::Poisoned(_)) => return None,
+        };
+        if inner.session_epoch != epoch || inner.state != PipelineState::Recording {
+            return None;
+        }
+        Some(inner.audio_capture.recording_progress().1)
+    }
+
     pub fn recovery_path(&self) -> Option<std::path::PathBuf> {
         self.inner
             .lock()
@@ -1228,6 +1284,16 @@ impl SharedPipeline {
                 log::debug!("stt_complete reset to false (start_recording)");
                 inner.transition_to(PipelineState::Recording, "start_recording");
                 log::info!("Pipeline: Recording started");
+                let epoch = inner.session_epoch;
+                drop(inner);
+                if let Some(app) = self.app_handle.lock().ok().and_then(|app| app.clone()) {
+                    crate::sessions::quick_ask::recording_started(&app);
+                    crate::recording_orchestration::spawn_capture_health_monitor(
+                        app,
+                        self.clone(),
+                        epoch,
+                    );
+                }
                 Ok(())
             }
             Err(e) => {

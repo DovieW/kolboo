@@ -267,14 +267,25 @@ async fn test_deepgram_transcribe_sends_expected_request() {
         encoding: AudioEncoding::Wav,
     };
 
+    let provider = provider.with_vocabulary(vec!["Example Name".into()]);
     let result = transcribe_uploaded(&provider, &wav_data, &format).await;
     assert_eq!(result.unwrap(), "hello deepgram");
+    assert!(!store.get_logs(None)[0]
+        .stt_request_json
+        .as_ref()
+        .unwrap()
+        .to_string()
+        .contains("Example"));
     assert_eq!(store.get_logs(None)[0].stt_detected_languages, ["he"]);
 
     let received = guard.received_requests().await;
     assert_eq!(received.len(), 1);
 
     let req = &received[0];
+    assert!(req
+        .url
+        .query_pairs()
+        .any(|(key, value)| key == "keywords" && value == "Example Name"));
     let content_type = req
         .headers
         .get("content-type")
@@ -377,7 +388,12 @@ async fn test_assemblyai_transcribe_sends_expected_requests() {
             None,
         )
         .with_api_base_url(mock_server.uri())
-        .with_request_log_store(with_logs.then(|| store.clone()));
+        .with_request_log_store(with_logs.then(|| store.clone()))
+        .with_vocabulary(
+            model
+                .map(|_| vec!["Example Name".into()])
+                .unwrap_or_default(),
+        );
 
         let wav_data = create_test_wav_silence(0.1);
         let format = AudioFormat {
@@ -424,6 +440,10 @@ async fn test_assemblyai_transcribe_sends_expected_requests() {
         );
         assert_eq!(submit_body["punctuate"].as_bool(), Some(true));
         assert_eq!(submit_body["format_text"].as_bool(), Some(true));
+        assert_eq!(
+            submit_body["keyterms_prompt"],
+            json!(model.map(|_| vec!["Example Name"]))
+        );
 
         let get_received = get_guard.received_requests().await;
         assert_eq!(get_received.len(), 1);
@@ -920,7 +940,8 @@ async fn test_elevenlabs_scribe_v2_uses_realtime_ws_and_commits_final_transcript
         Some("scribe_v2".to_string()),
         Some("en".to_string()),
     )
-    .with_api_base_url(format!("http://{}", addr));
+    .with_api_base_url(format!("http://{}", addr))
+    .with_vocabulary(vec!["Example Name".into()]);
 
     let wav_data = create_test_wav_silence(0.2);
     let format = AudioFormat {
@@ -940,6 +961,7 @@ async fn test_elevenlabs_scribe_v2_uses_realtime_ws_and_commits_final_transcript
     let cap = capture.lock().expect("capture lock");
     assert_eq!(cap.api_key.as_deref(), Some("test_key"));
     let uri = cap.uri.as_deref().unwrap_or("");
+    assert!(uri.contains("keyterms=Example+Name"));
     assert!(
         uri.contains("/v1/speech-to-text/realtime"),
         "expected realtime path in uri, got: {uri}"
@@ -1157,6 +1179,153 @@ async fn test_openai_whisper_transcribe_sends_expected_multipart_and_prompt_is_c
 }
 
 #[tokio::test]
+async fn vocabulary_errors_keep_transport_and_response_details_private() {
+    let term = "Private fixture";
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/listen"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("invalid json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    for endpoint in [server.uri(), "http://127.0.0.1:0".to_string()] {
+        let provider = DeepgramSttProvider::with_client(
+            client.clone(),
+            "test".into(),
+            Some("nova-3".into()),
+            None,
+        )
+        .with_api_base_url(endpoint)
+        .with_vocabulary(vec![term.into()]);
+        let error = provider
+            .transcribe(&[], &AudioFormat::default())
+            .await
+            .unwrap_err();
+        let crate::stt::SttError::Network(error) = error else {
+            panic!("expected network error");
+        };
+        assert!(error.url().is_none(), "the URL contains custom vocabulary");
+    }
+}
+
+#[tokio::test]
+async fn assemblyai_vocabulary_is_omitted_from_final_job_failure() {
+    let term = "Private fixture";
+    let server = MockServer::start().await;
+    for (route, payload) in [
+        (
+            "/v2/upload",
+            json!({"upload_url": format!("{}/uploaded", server.uri())}),
+        ),
+        ("/v2/transcript", json!({"id": "job"})),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(payload))
+            .expect(2)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/v2/transcript/job"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"status": "error","error": term})),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let provider = AssemblyAiSttProvider::new("test".into(), Some("universal-2".into()), None)
+        .with_api_base_url(server.uri())
+        .with_vocabulary(vec![term.into()]);
+    let error = provider
+        .transcribe(&[], &AudioFormat::default())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "API error: AssemblyAI transcription failed"
+    );
+    let without_vocabulary = provider.with_vocabulary(Vec::new());
+    let error = without_vocabulary
+        .transcribe(&[], &AudioFormat::default())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains(term));
+}
+
+#[tokio::test]
+async fn vocabulary_rejected_by_provider_is_not_in_reported_error() {
+    let server = MockServer::start().await;
+    let term = "Private vocabulary fixture";
+    let error = || ResponseTemplate::new(400).set_body_string(term);
+    for route in ["/v1/audio/transcriptions", "/v1/listen", "/v2/transcript"] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(error())
+            .expect(if route == "/v2/transcript" { 2 } else { 1 })
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/v2/upload"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "upload_url": format!("{}/uploaded", server.uri())
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let vocabulary = vec![term.to_string()];
+    let client = reqwest::Client::new();
+    let openai = OpenAiSttProvider::with_client(
+        client.clone(),
+        "test".into(),
+        Some("gpt-transcribe".into()),
+        None,
+        None,
+    )
+    .with_api_base_url(server.uri())
+    .with_vocabulary(vocabulary.clone());
+    let deepgram = DeepgramSttProvider::with_client(
+        client.clone(),
+        "test".into(),
+        Some("nova-3".into()),
+        None,
+    )
+    .with_api_base_url(server.uri())
+    .with_vocabulary(vocabulary.clone());
+    let assemblyai =
+        AssemblyAiSttProvider::with_client(client, "test".into(), Some("universal-2".into()), None)
+            .with_api_base_url(server.uri())
+            .with_vocabulary(vocabulary);
+    let format = AudioFormat {
+        sample_rate: 16000,
+        channels: 1,
+        encoding: AudioEncoding::Wav,
+    };
+    let audio = create_test_wav_silence(0.1);
+    for provider in [&openai as &dyn SttProvider, &deepgram, &assemblyai] {
+        let message = provider
+            .transcribe(&audio, &format)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("400"), "{message}");
+        assert!(!message.contains(term), "{message}");
+    }
+    let without_vocabulary = assemblyai.with_vocabulary(Vec::new());
+    let message = without_vocabulary
+        .transcribe(&audio, &format)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains(term),
+        "unrelated error details should still be available"
+    );
+}
+
+#[tokio::test]
 async fn test_openai_current_transcription_language_contract_and_log() {
     for (model, language) in [
         ("gpt-transcribe", Some("he")),
@@ -1180,7 +1349,12 @@ async fn test_openai_current_transcription_language_contract_and_log() {
             Some("test vocabulary".into()),
         )
         .with_api_base_url(server.uri())
-        .with_request_log_store(Some(store.clone()));
+        .with_request_log_store(Some(store.clone()))
+        .with_vocabulary(if model == "gpt-transcribe" {
+            vec!["Example Name".into()]
+        } else {
+            Vec::new()
+        });
         let format = AudioFormat {
             sample_rate: 16000,
             channels: 1,
@@ -1198,6 +1372,10 @@ async fn test_openai_current_transcription_language_contract_and_log() {
         assert!(body.contains(model));
         assert!(body.contains("test vocabulary"));
         assert_eq!(
+            body.contains("name=\"keywords[]\"\r\n\r\nExample Name"),
+            model == "gpt-transcribe"
+        );
+        assert_eq!(
             body.contains("name=\"languages[]\""),
             model == "gpt-transcribe" && language.is_some()
         );
@@ -1207,6 +1385,7 @@ async fn test_openai_current_transcription_language_contract_and_log() {
         );
         let logs = store.get_logs(None);
         let fields = &logs[0].stt_request_json.as_ref().unwrap()["fields"];
+        assert!(!fields.to_string().contains("Example Name"));
         if model == "gpt-transcribe" {
             assert!(fields.get("language").is_none());
             assert_eq!(fields["languages"], json!(language.map(|v| vec![v])));

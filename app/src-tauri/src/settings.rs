@@ -195,6 +195,7 @@ pub struct HotkeyConfig {
 #[serde(rename_all = "snake_case")]
 pub enum HotkeyAction {
     Toggle,
+    StopAndSend,
     Hold,
     PasteLast,
     Retry,

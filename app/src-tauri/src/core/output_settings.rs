@@ -48,9 +48,21 @@ pub(crate) struct ResolvedOutputIntent {
     clipboard_privacy_mode: bool,
     smart_paste_protection: bool,
     paste_shortcut: PasteShortcut,
+    stop_and_send: bool,
 }
 
 impl ResolvedOutputIntent {
+    pub(crate) fn with_stop_and_send(mut self, requested: bool) -> Self {
+        self.stop_and_send = requested && self.mode != OutputMode::Clipboard;
+        self.hit_enter |= self.stop_and_send;
+        self
+    }
+
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) fn stop_and_send(&self) -> bool {
+        self.stop_and_send
+    }
+
     pub(crate) fn paste_shortcut(&self) -> PasteShortcut {
         self.paste_shortcut
     }
@@ -127,6 +139,7 @@ pub(crate) fn resolve_output_intent(
         clipboard_privacy_mode,
         smart_paste_protection,
         paste_shortcut: PasteShortcut::System,
+        stop_and_send: false,
     }
 }
 
@@ -161,6 +174,24 @@ fn parse_output_mode_override(raw: &str) -> Option<OutputMode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_and_send_overrides_only_the_enter_preference_for_this_paste() {
+        for mode in [
+            OutputMode::Paste,
+            OutputMode::PasteAndClipboard,
+            OutputMode::Clipboard,
+        ] {
+            let normal = resolve_output_intent(mode, false, None, Some(false), true, false);
+            assert!(!normal.hit_enter());
+            assert_eq!(normal.with_stop_and_send(false), normal);
+            let send = normal.with_stop_and_send(true);
+            assert_eq!(send.mode(), mode);
+            assert_eq!(send.hit_enter(), mode != OutputMode::Clipboard);
+            assert_eq!(send.stop_and_send(), send.hit_enter());
+            assert!(send.clipboard_privacy_mode());
+        }
+    }
 
     #[test]
     fn captured_profile_shortcut_survives_serialization_and_other_profiles_stay_unchanged() {

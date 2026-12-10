@@ -33,6 +33,7 @@ export function hotkeyIsSameAs(a: HotkeyConfig, b: HotkeyConfig): boolean {
 
 export type HotkeyType =
 	| "toggle"
+	| "stop_and_send"
 	| "hold"
 	| "paste_last"
 	| "retry"
@@ -42,6 +43,7 @@ export type HotkeyType =
 
 const HOTKEY_LABELS: Record<HotkeyType, string> = {
 	toggle: "toggle",
+	stop_and_send: "stop and send",
 	hold: "hold",
 	paste_last: "paste last",
 	retry: "retry",
@@ -60,6 +62,7 @@ export const HotkeyShortcutCardSchema = z.object({
 	id: z.string().min(1),
 	type: z.enum([
 		"toggle",
+		"stop_and_send",
 		"hold",
 		"paste_last",
 		"retry",

@@ -166,6 +166,7 @@ impl SttProvider for FireworksSttProvider {
             &self.model,
             prompt.as_deref(),
             language,
+            &[],
             self.request_log_store.as_ref(),
             |rb| rb.header("Authorization", &self.api_key),
             SttError::Network,

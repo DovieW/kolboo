@@ -117,7 +117,12 @@ pub(super) fn speech_to_text_realtime_ws_url(
 
     url.push('?');
     url.push_str(&qs.join("&"));
-    Ok(url)
+    let mut url = reqwest::Url::parse(&url)
+        .map_err(|_| SttError::Config("Invalid ElevenLabs streaming endpoint".into()))?;
+    for term in &provider.vocabulary {
+        url.query_pairs_mut().append_pair("keyterms", term);
+    }
+    Ok(url.to_string())
 }
 
 pub(super) async fn transcribe_realtime_ws(
@@ -166,7 +171,7 @@ pub(super) async fn start_streaming_session(
     if let Some(store) = &request_log_store {
         let request_json = json!({
             "provider": "elevenlabs",
-            "endpoint": ws_url,
+            "endpoint": ws_url.split('?').next(),
             "content_type": "websocket-json-streaming",
             "mode": "concurrent",
             "fields": {
@@ -524,6 +529,19 @@ mod tests {
         assert!(url.contains("commit_strategy=manual"));
         assert!(url.contains("include_timestamps=false"));
         assert!(!url.contains("vad_silence_threshold_secs"));
+    }
+
+    #[test]
+    fn vocabulary_streaming_url_reports_an_invalid_endpoint_without_echoing_it() {
+        let provider = ElevenLabsSttProvider::new("k".into(), None, None)
+            .with_api_base_url("http://[private".into())
+            .with_vocabulary(vec!["Private fixture".into()]);
+        let error = speech_to_text_realtime_ws_url(&provider, realtime_model_id(), "pcm_16000")
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Invalid ElevenLabs streaming endpoint"));
+        assert!(!error.to_string().to_lowercase().contains("private"));
     }
 
     #[test]

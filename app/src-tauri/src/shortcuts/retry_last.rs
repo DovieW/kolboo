@@ -68,6 +68,15 @@ fn resolve_last_recording_history_entry_id(app: &AppHandle) -> Option<String> {
 /// Intended for use by the global Retry hotkey (so it shows the overlay loading state
 /// even when the overlay is normally hidden).
 pub(crate) fn spawn_retry_last_recording_and_output(app: &AppHandle, source: &str) {
+    spawn_retry(app, source, None);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn spawn_retry_recording_and_output(app: &AppHandle, request_id: String) {
+    spawn_retry(app, "Recording overlay", Some(request_id));
+}
+
+fn spawn_retry(app: &AppHandle, source: &str, request_id: Option<String>) {
     let app = app.clone();
     let source = source.to_string();
 
@@ -90,7 +99,9 @@ pub(crate) fn spawn_retry_last_recording_and_output(app: &AppHandle, source: &st
             return;
         }
 
-        let Some(history_entry_id) = resolve_last_recording_history_entry_id(&app) else {
+        let Some(history_entry_id) =
+            request_id.or_else(|| resolve_last_recording_history_entry_id(&app))
+        else {
             log::info!("{source}: no recording available to retry");
             emit_system_event(&app, "shortcut", "Retry: no recording available", None);
             return;

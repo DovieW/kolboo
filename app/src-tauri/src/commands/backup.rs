@@ -26,7 +26,8 @@ pub struct SettingsBackupPayload {
 #[cfg(desktop)]
 fn should_exclude_setting_key_from_backup(key: &str) -> bool {
     // Extra defense in depth: older installs might still have plaintext keys.
-    if key.ends_with("_api_key") {
+    // Custom vocabulary can contain private names and should not sync or export.
+    if key.ends_with("_api_key") || key == "stt_vocabulary" {
         return true;
     }
 
@@ -83,6 +84,19 @@ fn sanitize_settings_for_backup(raw: serde_json::Value) -> serde_json::Value {
         out.insert(k, v);
     }
     serde_json::Value::Object(out)
+}
+
+#[cfg(all(test, desktop))]
+#[test]
+fn transcription_vocabulary_is_local_only() {
+    let settings = sanitize_settings_for_backup(serde_json::json!({
+        "stt_vocabulary": { "entries": [{ "term": "Private name" }] },
+        "stt_model": "gpt-transcribe"
+    }));
+    assert_eq!(
+        settings,
+        serde_json::json!({ "stt_model": "gpt-transcribe" })
+    );
 }
 
 #[cfg(desktop)]

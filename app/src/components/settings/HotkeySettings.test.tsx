@@ -32,7 +32,7 @@ vi.mock("../../lib/queries", () => ({
 	useResetHotkeysToDefaults: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
-it("renders a saved Open Kolboo card and lets users add another unbound window shortcut", async () => {
+it("renders a saved Open Kolboo card and adds Stop and Send unbound", async () => {
 	Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 	const host = document.createElement("div");
 	document.body.append(host);
@@ -53,8 +53,8 @@ it("renders a saved Open Kolboo card and lets users add another unbound window s
 		await act(async () => select.click());
 		const option = [
 			...document.querySelectorAll<HTMLElement>('[role="option"]'),
-		].find((el) => el.textContent === "Open Kolboo");
-		if (!option) throw new Error("Missing Open Kolboo option");
+		].find((el) => el.textContent === "Stop and Send");
+		if (!option) throw new Error("Missing Stop and Send option");
 		await act(async () => option.click());
 		const add = [...host.querySelectorAll("button")].find(
 			(el) => el.textContent === "Add shortcut",
@@ -63,13 +63,26 @@ it("renders a saved Open Kolboo card and lets users add another unbound window s
 		await act(async () => add.click());
 		expect(state.create).toHaveBeenCalledWith({
 			id: expect.any(String),
-			type: "show_window",
+			type: "stop_and_send",
 			hotkey: null,
 		});
 	} finally {
 		await act(async () => root.unmount());
 		host.remove();
 	}
+});
+
+it("preserves a saved Stop and Send card and detects conflicts with Toggle", () => {
+	const hotkey = { modifiers: [], key: "F4" };
+	const card = { id: "send", type: "stop_and_send", hotkey };
+	expect(HotkeyShortcutCardSchema.parse(card)).toEqual(card);
+	const result = createHotkeyDuplicateSchema(
+		{ stop_and_send: hotkey },
+		"toggle",
+	).safeParse(hotkey);
+	expect(result.success).toBe(false);
+	if (!result.success)
+		expect(result.error.issues[0]?.message).toContain("stop and send");
 });
 
 it("accepts window cards and rejects a duplicate window shortcut without needing a legacy setting", () => {
