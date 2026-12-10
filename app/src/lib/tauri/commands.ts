@@ -262,6 +262,16 @@ export const tauriAPI = {
 		return invoke("register_shortcuts");
 	},
 
+	getDesktopShortcutAssignments() {
+		return invoke<Record<string, string | null> | null>(
+			"get_desktop_shortcut_assignments",
+		);
+	},
+
+	openDesktopShortcutSettings() {
+		return invoke<boolean>("open_desktop_shortcut_settings");
+	},
+
 	async unregisterShortcuts(): Promise<void> {
 		return invoke("unregister_shortcuts");
 	},

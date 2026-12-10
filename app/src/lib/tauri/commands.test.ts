@@ -31,6 +31,15 @@ vi.mock("./events", () => ({
 }));
 
 describe("tauri command wrappers", () => {
+	itWithImportTimeout("reads desktop shortcut assignments and opens desktop configuration", async () => {
+		const { tauriAPI } = await import("./commands");
+		const assignments = { show: "F3", toggle: null };
+		invokeMock.mockResolvedValueOnce(assignments).mockResolvedValueOnce(true);
+		await expect(tauriAPI.getDesktopShortcutAssignments()).resolves.toEqual(assignments);
+		await expect(tauriAPI.openDesktopShortcutSettings()).resolves.toBe(true);
+		expect(invokeMock).toHaveBeenCalledWith("get_desktop_shortcut_assignments");
+		expect(invokeMock).toHaveBeenCalledWith("open_desktop_shortcut_settings");
+	});
 	itWithImportTimeout(
 		"cancels only the requested Quick Ask session",
 		async () => {

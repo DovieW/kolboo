@@ -10,7 +10,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
-use ashpd::desktop::global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut};
+use ashpd::desktop::global_shortcuts::{
+    BindShortcutsOptions, ConfigureShortcutsOptions, GlobalShortcuts, ListShortcutsOptions,
+    NewShortcut,
+};
 use ashpd::desktop::{CreateSessionOptions, Session};
 use ashpd::AppID;
 use futures_util::StreamExt;
@@ -22,9 +25,69 @@ use crate::settings::{HotkeyAction, HotkeyConfig, HotkeyShortcutCard};
 use super::HotkeyRegistrationMode;
 
 struct PortalShortcutSession {
+    portal: GlobalShortcuts,
     session: Session<GlobalShortcuts>,
+    card_ids: HashMap<String, String>,
     activated_task: tauri::async_runtime::JoinHandle<()>,
     deactivated_task: tauri::async_runtime::JoinHandle<()>,
+}
+
+pub(crate) async fn desktop_shortcut_assignments() -> Result<HashMap<String, Option<String>>, String>
+{
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let current = portal_session().lock().await;
+        let Some(current) = current.as_ref() else {
+            return Ok(HashMap::new());
+        };
+        let response = current
+            .portal
+            .list_shortcuts(&current.session, ListShortcutsOptions::default())
+            .await
+            .and_then(|request| request.response())
+            .map_err(|_| "The desktop could not report its shortcut assignments.".to_owned())?;
+        Ok(assignment_labels(
+            &current.card_ids,
+            response
+                .shortcuts()
+                .iter()
+                .map(|s| (s.id(), s.trigger_description())),
+        ))
+    })
+    .await
+    .map_err(|_| "The desktop did not respond to the shortcut check.".to_owned())?
+}
+
+pub(crate) async fn configure_desktop_shortcuts() -> bool {
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let current = portal_session().lock().await;
+        let Some(current) = current.as_ref() else {
+            return false;
+        };
+        current
+            .portal
+            .configure_shortcuts(&current.session, None, ConfigureShortcutsOptions::default())
+            .await
+            .is_ok()
+    })
+    .await
+    .unwrap_or(false)
+}
+
+fn assignment_labels<'a>(
+    card_ids: &HashMap<String, String>,
+    shortcuts: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> HashMap<String, Option<String>> {
+    let reported: HashMap<_, _> = shortcuts.into_iter().collect();
+    card_ids
+        .iter()
+        .map(|(portal_id, card_id)| {
+            let label = reported.get(portal_id.as_str()).map(|label| label.trim());
+            (
+                card_id.clone(),
+                label.filter(|label| !label.is_empty()).map(str::to_owned),
+            )
+        })
+        .collect()
 }
 
 fn portal_session() -> &'static Mutex<Option<PortalShortcutSession>> {
@@ -84,6 +147,7 @@ async fn close_session(session: Option<PortalShortcutSession>) -> Result<(), Str
 
 struct PortalRegistration {
     id: String,
+    card_id: String,
     action: HotkeyAction,
     shortcut: NewShortcut,
 }
@@ -151,13 +215,10 @@ async fn create_session(
             unassigned_ids.join(", ")
         );
     }
-    let actions: HashMap<String, HotkeyAction> = registrations
-        .into_iter()
-        .filter(|registration| bound_ids.contains(registration.id.as_str()))
-        .map(|registration| (registration.id, registration.action))
-        .collect();
-
-    if actions.is_empty() {
+    if !registrations
+        .iter()
+        .any(|registration| bound_ids.contains(registration.id.as_str()))
+    {
         let _ = session.close().await;
         // Some portal implementations persist an explicit "unassigned" choice
         // and return the shortcut ID as approved even though no key can activate it.
@@ -193,7 +254,13 @@ async fn create_session(
             ));
         }
     };
-    let actions = Arc::new(actions);
+    // The desktop can assign a previously unbound shortcut while this session
+    // is open. Only the portal decides when a registered ID is activated.
+    let card_ids = registrations
+        .iter()
+        .map(|r| (r.id.clone(), r.card_id.clone()))
+        .collect();
+    let actions = Arc::new(portal_actions(registrations));
 
     let pressed_app = app.clone();
     let pressed_actions = Arc::clone(&actions);
@@ -215,10 +282,19 @@ async fn create_session(
     });
 
     Ok(PortalShortcutSession {
+        portal,
         session,
+        card_ids,
         activated_task,
         deactivated_task,
     })
+}
+
+fn portal_actions(registrations: Vec<PortalRegistration>) -> HashMap<String, HotkeyAction> {
+    registrations
+        .into_iter()
+        .map(|r| (r.id, r.action))
+        .collect()
 }
 
 fn assigned_shortcut_ids<'a>(
@@ -298,6 +374,7 @@ fn collect_portal_shortcuts(cards: &[HotkeyShortcutCard]) -> Vec<PortalRegistrat
             .preferred_trigger(trigger.as_str());
         registrations.push(PortalRegistration {
             id,
+            card_id: card.id.clone(),
             action: card.kind,
             shortcut,
         });
@@ -585,5 +662,43 @@ mod tests {
 
         assert!(!assigned.contains("toggle-0-f3"));
         assert!(assigned.contains("retry-1-ctrl_f3"));
+    }
+
+    #[test]
+    fn keeps_unassigned_cards_dispatchable_after_desktop_changes() {
+        let registrations = collect_portal_shortcuts(&[
+            HotkeyShortcutCard {
+                id: "dictate".into(),
+                kind: HotkeyAction::Toggle,
+                hotkey: Some(hotkey(&[], "F3")),
+            },
+            HotkeyShortcutCard {
+                id: "open".into(),
+                kind: HotkeyAction::ShowWindow,
+                hotkey: Some(hotkey(&["shift", "alt"], "F3")),
+            },
+        ]);
+        let ids: HashMap<_, _> = registrations
+            .iter()
+            .map(|r| (r.id.clone(), r.card_id.clone()))
+            .collect();
+        let action_for = portal_actions(registrations);
+        let open = ids.iter().find(|(_, card)| *card == "open").unwrap().0;
+        let labels = assignment_labels(
+            &ids,
+            [
+                ("toggle-0-f3", "  "),
+                (open.as_str(), " F3 "),
+                ("foreign", "F5"),
+            ],
+        );
+        assert_eq!(
+            labels,
+            HashMap::from([("dictate".into(), None), ("open".into(), Some("F3".into()))])
+        );
+        assert_eq!(assignment_labels(&ids, []).get("open"), Some(&None));
+        // The compositor can emit this ID after the user sets F3 in KDE.
+        assert_eq!(action_for.get("toggle-0-f3"), Some(&HotkeyAction::Toggle));
+        assert_eq!(action_for.get("unknown"), None);
     }
 }

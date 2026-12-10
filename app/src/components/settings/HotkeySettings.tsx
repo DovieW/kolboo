@@ -1,4 +1,4 @@
-import { Alert, Button, Select, Tooltip } from "@mantine/core";
+import { Alert, Button, Group, Select, Text, Tooltip } from "@mantine/core";
 import { AlertCircle, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatErrorMessage } from "../../lib/formatError";
@@ -11,10 +11,12 @@ import {
 import {
 	useCreateHotkeyShortcutCard,
 	useDeleteHotkeyShortcutCard,
+	useDesktopShortcutAssignments,
 	useResetHotkeysToDefaults,
 	useSettings,
 	useUpdateHotkeyShortcutCard,
 } from "../../lib/queries";
+import { tauriAPI } from "../../lib/tauri";
 import { HotkeyInput } from "../HotkeyInput";
 import { HotkeyShortcutCard } from "./HotkeyShortcutCard";
 
@@ -86,6 +88,30 @@ export function HotkeySettings({
 }) {
 	const isProfileScope = editingProfileId && editingProfileId !== "default";
 	const { data: settings, isLoading } = useSettings();
+	const desktop = useDesktopShortcutAssignments(settings?.hotkey_shortcuts);
+	const {
+		data: assignments,
+		isError: assignmentError,
+		refetch: refreshAssignments,
+	} = desktop;
+	const assignmentByCard = new Map(Object.entries(assignments ?? {}));
+	const [desktopSettingsFailed, setDesktopSettingsFailed] = useState(false);
+	const hasDesktopStatus = assignments != null || assignmentError;
+	useEffect(() => {
+		if (!hasDesktopStatus) return;
+		const refresh = () => {
+			void refreshAssignments();
+		};
+		window.addEventListener("focus", refresh);
+		return () => window.removeEventListener("focus", refresh);
+	}, [hasDesktopStatus, refreshAssignments]);
+
+	const openDesktopSettings = async () => {
+		const opened = await tauriAPI
+			.openDesktopShortcutSettings()
+			.catch(() => false);
+		setDesktopSettingsFailed(!opened);
+	};
 	const createHotkeyShortcutCard = useCreateHotkeyShortcutCard();
 	const updateHotkeyShortcutCard = useUpdateHotkeyShortcutCard();
 	const deleteHotkeyShortcutCard = useDeleteHotkeyShortcutCard();
@@ -169,6 +195,35 @@ export function HotkeySettings({
 
 	const content = (
 		<>
+			{hasDesktopStatus && (
+				<Alert color="blue" mb="md" title="Desktop shortcut assignments">
+					<Text size="sm" role="status">
+						{assignmentError
+							? "Could not check which shortcuts the desktop assigned."
+							: "Your desktop controls which keys actually work. A desktop assignment can differ from the shortcut requested here."}
+					</Text>
+					<Group gap="xs" mt="xs">
+						<Button
+							size="xs"
+							variant="light"
+							onClick={() => void openDesktopSettings()}
+						>
+							Open desktop shortcut settings
+						</Button>
+						<Button
+							size="xs"
+							variant="subtle"
+							onClick={() => void refreshAssignments()}
+						>
+							Refresh assignments
+						</Button>
+					</Group>
+					<Text size="sm" role="status">
+						{desktopSettingsFailed &&
+							"Open your desktop’s keyboard shortcut settings and look for Kolboo. On KDE: System Settings → Keyboard → Shortcuts."}
+					</Text>
+				</Alert>
+			)}
 			{showError && (
 				<Alert
 					icon={<AlertCircle size={16} />}
@@ -218,6 +273,7 @@ export function HotkeySettings({
 				<div className="hotkey-shortcut-list">
 					{visibleCards.map((card) => {
 						const meta = HOTKEY_TYPE_META[card.type];
+						const desktopAssignment = assignmentByCard.get(card.id);
 						const isSaving =
 							updateHotkeyShortcutCard.isPending &&
 							pendingUpdateCardId === card.id;
@@ -244,7 +300,7 @@ export function HotkeySettings({
 								}
 							>
 								<HotkeyInput
-									label="Shortcut"
+									label={hasDesktopStatus ? "Requested shortcut" : "Shortcut"}
 									value={card.hotkey}
 									onChange={(config) => handleHotkeyChange(card.id, config)}
 									disabled={isLoading || isSaving || isDeleting}
@@ -253,6 +309,14 @@ export function HotkeySettings({
 									onStartRecording={() => setRecordingInput(card.id)}
 									onStopRecording={() => setRecordingInput(null)}
 								/>
+								{hasDesktopStatus && card.hotkey && (
+									<Text size="sm" fw={desktopAssignment === null ? 600 : 400}>
+										Desktop assignment:{" "}
+										{desktopAssignment === null
+											? "Not assigned"
+											: (desktopAssignment ?? "Not confirmed")}
+									</Text>
+								)}
 							</HotkeyShortcutCard>
 						);
 					})}

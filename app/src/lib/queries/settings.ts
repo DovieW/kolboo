@@ -35,6 +35,18 @@ export function useSettings() {
 	});
 }
 
+export function useDesktopShortcutAssignments(
+	cards: HotkeyShortcutCard[] | undefined,
+) {
+	return useQuery({
+		queryKey: ["desktopShortcutAssignments", cards],
+		queryFn: tauriAPI.getDesktopShortcutAssignments,
+		enabled: cards !== undefined,
+		retry: false,
+		refetchOnWindowFocus: false,
+	});
+}
+
 export function useUpdateModelSelection() {
 	const queryClient = useQueryClient();
 	return useSettingsInvalidatingMutation((params: {action: import("../tauri/types").ModelAction; selection: import("../tauri/types").ModelSelection | null; scope?: {profileId: string; presetId?: string | null}}) =>

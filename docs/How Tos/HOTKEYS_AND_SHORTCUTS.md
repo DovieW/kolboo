@@ -37,6 +37,7 @@ There are **three shortcut mechanisms**:
    - Implemented in `app/src-tauri/src/shortcuts/wayland.rs` through `ashpd`.
    - Registers with the compositor so a handled shortcut is consumed instead of also reaching the focused native Wayland application.
    - The desktop can request user confirmation and owns the final binding. Changing a binding replaces the portal session because each session permits one bind operation.
+   - The Hotkeys page shows the requested key separately from the actual desktop assignment. If the desktop left a shortcut unassigned or used a different key, use **Open desktop shortcut settings**. If the portal cannot open the page, go to the desktop settings manually (on KDE: **System Settings → Keyboard → Shortcuts → Kolboo**). If at least one shortcut was assigned at startup, Kolboo can receive newly assigned shortcuts in the same session. If none were assigned, correct the bindings and reopen Kolboo.
 
 3. **Windows-only modifier-only hotkeys** (Right Alt / AltGr)
 

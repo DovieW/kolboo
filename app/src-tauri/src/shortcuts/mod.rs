@@ -43,6 +43,7 @@ use toggle_recording::{
 };
 #[cfg(all(desktop, target_os = "linux"))]
 pub(crate) use wayland::{
+    configure_desktop_shortcuts, desktop_shortcut_assignments,
     register_hotkey_cards as register_wayland_hotkey_cards,
     unregister_hotkey_cards as unregister_wayland_hotkey_cards,
 };

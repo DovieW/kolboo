@@ -1176,6 +1176,8 @@ pub fn run() {
             commands::text::type_text,
             commands::text::get_server_url,
             commands::settings::register_shortcuts,
+            commands::settings::get_desktop_shortcut_assignments,
+            commands::settings::open_desktop_shortcut_settings,
             commands::settings::unregister_shortcuts,
             commands::settings::set_hotkey_debug_enabled_runtime,
             commands::settings::forward_modifier_key_event,

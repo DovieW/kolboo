@@ -19,6 +19,30 @@ use std::collections::{HashMap, HashSet};
 #[cfg(desktop)]
 use serde_json::{Map, Value};
 
+#[tauri::command]
+pub async fn get_desktop_shortcut_assignments(
+) -> Result<Option<std::collections::HashMap<String, Option<String>>>, String> {
+    #[cfg(all(desktop, target_os = "linux"))]
+    if crate::platform_capabilities::current_linux_display_server()
+        == crate::platform_capabilities::LinuxDisplayServer::Wayland
+    {
+        return crate::shortcuts::desktop_shortcut_assignments()
+            .await
+            .map(Some);
+    }
+    Ok(None)
+}
+
+#[tauri::command]
+pub async fn open_desktop_shortcut_settings() -> bool {
+    #[cfg(all(desktop, target_os = "linux"))]
+    {
+        return crate::shortcuts::configure_desktop_shortcuts().await;
+    }
+    #[cfg(not(all(desktop, target_os = "linux")))]
+    false
+}
+
 /// Update the backend runtime flag for hotkey debug events.
 ///
 /// Why this exists:
