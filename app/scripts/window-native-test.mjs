@@ -107,6 +107,9 @@ if (!inside) {
 			"-screen 0 2880x1800x24 -nolisten tcp",
 			"dbus-run-session",
 			"--",
+			// Set the synthetic session type after the CI sudo environment filter.
+			"env",
+			"XDG_SESSION_TYPE=x11",
 			process.execPath,
 			script,
 			"--inside",
@@ -131,7 +134,6 @@ if (!inside) {
 				NO_AT_BRIDGE: "1",
 				GDK_BACKEND: "x11",
 				WINIT_UNIX_BACKEND: "x11",
-				XDG_SESSION_TYPE: "x11",
 				GDK_SCALE: "1",
 				GDK_DPI_SCALE: "1",
 				WAYLAND_DISPLAY: "",

@@ -299,6 +299,10 @@ impl Recorder {
         serde_json::to_writer(temporary.as_file_mut(), &self.state)?;
         temporary.as_file().sync_all()?;
         temporary.persist(self.directory.join("state.json"))?;
+        #[cfg(test)]
+        if event == Event::Sample {
+            tests::notify_sample_written(&self.directory);
+        }
         Ok(())
     }
     fn prune(&self, now: u64) -> io::Result<()> {
@@ -549,6 +553,30 @@ mod tests {
     }
     const TIME: u64 = 1000 * 86_400_000;
 
+    static SAMPLE_OBSERVER: OnceLock<(PathBuf, mpsc::SyncSender<()>)> = OnceLock::new();
+
+    fn observe_sample_write(directory: &Path) -> mpsc::Receiver<()> {
+        let (sent, received) = mpsc::sync_channel(1);
+        SAMPLE_OBSERVER.set((directory.to_owned(), sent)).unwrap();
+        received
+    }
+
+    pub(super) fn notify_sample_written(directory: &Path) {
+        if let Some((observed, sender)) = SAMPLE_OBSERVER.get() {
+            if observed == directory {
+                let _ = sender.try_send(());
+            }
+        }
+    }
+
+    fn wait_for_sample(received: mpsc::Receiver<()>) {
+        // Polling state.json can keep the file open during its atomic
+        // replacement on Windows. Wait for the committed checkpoint instead.
+        received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("worker failed to commit the sampled checkpoint");
+    }
+
     #[test]
     fn worker_process() {
         let Some(directory) = std::env::var_os("KOLBOO_RUNTIME_FIXTURE_DIR") else {
@@ -557,6 +585,7 @@ mod tests {
         let directory = PathBuf::from(directory);
         let mode = std::env::var("KOLBOO_RUNTIME_FIXTURE_MODE").unwrap();
         if mode == "overflow" {
+            let sample = observe_sample_write(&directory);
             let (tx, rx) = mpsc::sync_channel(1);
             SENDER.set(tx).unwrap();
             record(Event::Sample);
@@ -570,17 +599,7 @@ mod tests {
                         run_worker(recorder, rx, std::time::Instant::now() + SAMPLE_INTERVAL)
                     });
                 });
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
-                while serde_json::from_slice::<Record>(
-                    &fs::read(directory.join("state.json")).unwrap(),
-                )
-                .unwrap()
-                .event
-                    != Event::Sample
-                {
-                    assert!(std::time::Instant::now() < deadline);
-                    std::thread::yield_now();
-                }
+                wait_for_sample(sample);
                 record(Event::Shutdown);
                 worker.join().unwrap();
             });
@@ -624,26 +643,14 @@ mod tests {
             return;
         }
         crate::tracing_init::init();
+        let sample = observe_sample_write(&directory);
         start(directory.clone()).unwrap();
         audio_callback(3);
         record(Event::Phase(Phase::Recording));
         record(Event::Failure(Failure::AudioStream));
         record(Event::Failure(Failure::AudioRecoverySucceeded));
         record(Event::Sample);
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let current = fs::read(directory.join("state.json"))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok());
-            if current.is_some_and(|current| current.event == Event::Sample) {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "worker failed to acknowledge sample"
-            );
-            std::thread::yield_now();
-        }
+        wait_for_sample(sample);
         assert!(run_id().is_some());
         if mode == "abrupt" {
             std::process::exit(0);
@@ -963,26 +970,15 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         // An already-expired sampling deadline exercises the actual timeout path.
         let path = temp.path().to_path_buf();
+        let sample = observe_sample_write(&path);
         let worker =
             std::thread::spawn(move || run_worker(recorder, rx, std::time::Instant::now()));
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let state: Record =
-                serde_json::from_slice(&fs::read(path.join("state.json")).unwrap()).unwrap();
-            if state.event == Event::Sample {
-                assert!(!state.clean_shutdown);
-                break;
-            }
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::yield_now();
-        }
+        wait_for_sample(sample);
         drop(tx);
         worker.join().unwrap();
         let (recorder, previous) = Recorder::open(path.clone(), now_ms()).unwrap();
-        assert!(
-            previous.is_some(),
-            "owner loss cannot be labeled a clean exit"
-        );
+        let previous = previous.expect("owner loss cannot be labeled a clean exit");
+        assert_eq!(previous.event, Event::Sample);
         fs::remove_file(path.join("state.json")).unwrap();
         fs::create_dir(path.join("state.json")).unwrap();
         let (tx, rx) = mpsc::channel();
