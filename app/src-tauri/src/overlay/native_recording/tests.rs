@@ -5,12 +5,47 @@ use tauri_plugin_store::StoreExt;
 
 #[test]
 fn wave_is_visible_for_silence_and_bounded_for_signal() {
-    let silent: Vec<_> = waveform_bars(84.0, 20.0, &[], &[]).collect();
-    assert_eq!(silent.len(), 21);
-    assert_eq!(silent[0], (2.0, (9.0, 11.0)));
-    assert_eq!(silent[20].0, 82.0);
-    let mut signal = waveform_bars(84.0, 20.0, &[-2.0], &[0.5]);
-    assert_eq!(signal.next(), Some((2.0, (1.0, 19.0))));
+    let silent: Vec<_> = waveform_bars(100.0, 20.0, &[], &[], 0.0, 0.0).collect();
+    assert_eq!(silent.len(), 25);
+    assert_eq!(silent[0], (2.0, (9.35, 10.65)));
+    assert_eq!(silent[24].0, 98.0);
+    let mut signal = waveform_bars(100.0, 20.0, &[-2.0], &[0.5], 0.0, 0.0);
+    assert_eq!(signal.next(), Some((2.0, (1.5, 18.5))));
+    let invalid: Vec<_> =
+        waveform_bars(100.0, 20.0, &[f32::NAN], &[f32::INFINITY], f32::NAN, 0.0).collect();
+    assert_eq!(invalid, silent);
+    assert_eq!(
+        waveform_bars(100.0, 2.0, &[], &[], 1.0, 1.0).next(),
+        Some((2.0, (1.0, 1.0)))
+    );
+}
+
+#[test]
+fn quiet_speech_lifts_bars_without_losing_short_peaks_or_inventing_sound() {
+    let mut samples = [0.002; 64];
+    samples[1] = 0.01;
+    let wave: Vec<_> = waveform_bars(100.0, 28.0, &[0.0; 64], &samples, 0.0015, 0.01).collect();
+    let span = |bar: (f64, (f64, f64))| bar.1 .1 - bar.1 .0;
+    assert!(span(wave[1]) > 12.0, "quiet speech must be visible");
+    assert!(
+        span(wave[0]) > span(wave[1]),
+        "short peaks survive downsampling"
+    );
+    assert!(
+        span(
+            waveform_bars(100.0, 28.0, &[0.0], &[0.0], 0.002, 0.006)
+                .next()
+                .unwrap()
+        ) > 10.0,
+        "live levels are useful before buckets arrive"
+    );
+    assert!(
+        span(
+            waveform_bars(100.0, 28.0, &[], &[], 0.0001, 0.0002)
+                .next()
+                .unwrap()
+        ) < 2.0
+    );
 }
 
 #[test]
@@ -179,6 +214,43 @@ pub(crate) fn native_recording_lifecycle(app: &mut App) {
     pump(app, "the mapped waveform paints native frames", || {
         paints.get() >= 2
     });
+    assert!(widget.style_context().has_class("recording"));
+    let allocation = native.allocation();
+    let surface = gtk::cairo::ImageSurface::create(
+        gtk::cairo::Format::ARgb32,
+        allocation.width(),
+        allocation.height(),
+    )
+    .unwrap();
+    let context = gtk::cairo::Context::new(&surface).unwrap();
+    native.draw(&context);
+    let screenshot =
+        gdk::pixbuf_get_from_surface(&surface, 0, 0, allocation.width(), allocation.height())
+            .unwrap();
+    assert!(
+        screenshot.has_alpha(),
+        "native pill should have transparent corners"
+    );
+    let pixels = screenshot.read_pixel_bytes();
+    let pixel = |x: i32, y: i32| pixels.as_ref()[(y * screenshot.rowstride() + x * 4 + 3) as usize];
+    assert_eq!(
+        pixel(0, 0),
+        0,
+        "the window must not paint a background behind the pill"
+    );
+    assert!(
+        pixel(allocation.width() / 2, allocation.height() / 2) > 240,
+        "the pill body is opaque"
+    );
+    if let Some(directory) = std::env::var_os("KOLBOO_NATIVE_WINDOW_DIRECTORY") {
+        screenshot
+            .savev(
+                std::path::PathBuf::from(directory).join("native-recording-pill.png"),
+                "png",
+                &[],
+            )
+            .unwrap();
+    }
 
     // A provider advertised in the store can be presented as available while
     // the isolated engine deliberately has no endpoint configured.

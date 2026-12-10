@@ -148,9 +148,14 @@ it("shows mirrored inward and outward processing pulses without opening the mic"
 		...host.querySelectorAll<SVGRectElement>(".overlay-wave-pulse"),
 	];
 	expect(host.querySelector(".overlay-wave--processing")).not.toBeNull();
-	expect(bars.every((bar) => bar.style.transform === "scaleY(0.08)")).toBe(
-		true,
+	expect(host.querySelector("svg")?.getAttribute("aria-label")).toBe(
+		"Processing recording",
 	);
+	expect(bars[0]?.style.transform).toBe("scaleY(0.16)");
+	expect(bars[31]?.style.transform).toBe(bars[0]?.style.transform);
+	expect(
+		Number.parseFloat(bars[15]?.style.transform.slice(7) ?? "0"),
+	).toBeGreaterThan(0.35);
 	expect(pulses).toHaveLength(LIVE_WAVE_BARS * 2);
 	const delay = (bar: number, pass: number) =>
 		Number.parseFloat(pulses[bar * 2 + pass]?.style.animationDelay ?? "0");
@@ -193,6 +198,10 @@ it.each(["no-preference", "reduce"])(
 			"overlay-wave-pulse 2.3s ease-in-out infinite",
 		);
 		expect(computed.display).not.toBe("none");
+		if (motion === "reduce") expect(computed.animationDuration).toBe("5s");
+		const base = browser.document.querySelector(".overlay-wave-base");
+		if (!base) throw new Error("Processing silhouette is missing");
+		expect(browser.getComputedStyle(base).opacity).toBe("0.62");
 		await browser.happyDOM.close();
 	},
 );

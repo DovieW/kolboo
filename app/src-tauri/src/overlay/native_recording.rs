@@ -113,7 +113,12 @@ impl View {
         let expanded = state != PipelineState::Idle;
 
         self.primary.set_label(if recording { "■" } else { "●" });
-        self.primary.set_sensitive(!busy);
+        self.primary.set_visible(!busy);
+        if recording {
+            self.primary.style_context().add_class("recording");
+        } else {
+            self.primary.style_context().remove_class("recording");
+        }
         self.primary.set_tooltip_text(Some(if recording {
             "Stop and transcribe"
         } else {
@@ -125,6 +130,7 @@ impl View {
         self.status
             .set_visible(expanded && (text.is_some() || (!recording && (!busy || detailed))));
         self.wave.set_visible(recording && preview.is_none());
+        self.spinner.set_hexpand(busy && !self.status.is_visible());
         self.spinner.set_visible(busy);
         if busy {
             self.spinner.start();
@@ -233,6 +239,7 @@ pub(crate) fn create(app: &App) -> Result<(), Box<dyn std::error::Error>> {
         .inner_size(48.0, 48.0)
         .decorations(false)
         .shadow(false)
+        .transparent(true)
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)
@@ -250,14 +257,11 @@ pub(crate) fn create(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     );
     super::native_hover::follow_parent_visibility(app.handle(), &gtk_window);
 
-    let (phase, _, waveform) = app.state::<SharedPipeline>().presentation_sources();
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 3);
-    row.set_border_width(4);
-    row.set_widget_name("kolboo-recording");
+    let (phase, level, waveform) = app.state::<SharedPipeline>().presentation_sources();
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    row.set_border_width(6);
     let css = gtk::CssProvider::new();
-    css.load_from_data(b"#kolboo-recording { background: #151922; color: #eff6ff; } #kolboo-recording button { min-width: 14px; min-height: 22px; padding: 2px 5px; }")?;
-    row.style_context()
-        .add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    css.load_from_data(include_bytes!("native_recording/recording.css"))?;
 
     let primary = gtk::Button::with_label("●");
     let status = gtk::Label::new(None);
@@ -265,14 +269,23 @@ pub(crate) fn create(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     status.set_ellipsize(gtk::pango::EllipsizeMode::End);
     status.set_max_width_chars(1);
     let wave = gtk::DrawingArea::new();
-    wave.set_size_request(30, 24);
+    wave.set_size_request(30, 28);
     wave.connect_draw(move |widget, cr| {
         let snapshot = waveform.snapshot();
+        let level = level.snapshot();
         let width = f64::from(widget.allocated_width());
         let height = f64::from(widget.allocated_height());
-        cr.set_source_rgb(0.32, 0.67, 1.0);
-        cr.set_line_width(2.0);
-        for (x, span) in waveform_bars(width, height, &snapshot.mins, &snapshot.maxes) {
+        cr.set_source_rgb(0.40, 0.70, 1.0);
+        cr.set_line_width(2.8);
+        cr.set_line_cap(gtk::cairo::LineCap::Round);
+        for (x, span) in waveform_bars(
+            width,
+            height,
+            &snapshot.mins,
+            &snapshot.maxes,
+            level.rms,
+            level.peak,
+        ) {
             cr.move_to(x, span.0);
             cr.line_to(x, span.1);
         }
@@ -280,10 +293,35 @@ pub(crate) fn create(app: &App) -> Result<(), Box<dyn std::error::Error>> {
         gtk::glib::Propagation::Proceed
     });
     let spinner = gtk::Spinner::new();
+    spinner.set_halign(gtk::Align::Center);
+    spinner.set_valign(gtk::Align::Center);
     let retry = gtk::Button::with_label("Retry");
     let dismiss = gtk::Button::with_label("×");
     dismiss.set_tooltip_text(Some("Dismiss recording error"));
     let ocr = gtk::Button::with_label("OCR");
+
+    gtk_window.set_widget_name("kolboo-recording-window");
+    row.set_widget_name("kolboo-recording-pill");
+    primary.set_widget_name("kolboo-recording-primary");
+    status.set_widget_name("kolboo-recording-status");
+    spinner.set_widget_name("kolboo-recording-spinner");
+    for button in [&retry, &dismiss, &ocr] {
+        button.style_context().add_class("kolboo-recording-action");
+    }
+    for widget in [
+        gtk_window.upcast_ref::<gtk::Widget>(),
+        row.upcast_ref(),
+        primary.upcast_ref(),
+        status.upcast_ref(),
+        spinner.upcast_ref(),
+        retry.upcast_ref(),
+        dismiss.upcast_ref(),
+        ocr.upcast_ref(),
+    ] {
+        widget
+            .style_context()
+            .add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
 
     row.pack_start(&primary, false, false, 0);
     row.pack_start(&spinner, false, false, 0);
@@ -298,6 +336,7 @@ pub(crate) fn create(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     // the renderer, not that recursive map operation.
     for widget in [
         status.upcast_ref::<gtk::Widget>(),
+        primary.upcast_ref(),
         wave.upcast_ref(),
         spinner.upcast_ref(),
         retry.upcast_ref(),
@@ -332,17 +371,41 @@ fn waveform_bars<'a>(
     height: f64,
     minima: &'a [f32],
     maxima: &'a [f32],
+    rms: f32,
+    peak: f32,
 ) -> impl Iterator<Item = (f64, (f64, f64))> + 'a {
-    const BARS: usize = 21;
+    const BARS: usize = 25;
+    const FLOOR: f64 = 0.0003;
+    fn level(sample: f32) -> f64 {
+        if sample.is_finite() {
+            f64::from(sample.abs().min(1.0))
+        } else {
+            0.0
+        }
+    }
     let count = minima.len().min(maxima.len());
     let center = height / 2.0;
+    let mut buckets = [0.0_f64; BARS];
+    for (bar, bucket) in buckets.iter_mut().enumerate() {
+        let start = bar * count / BARS;
+        let end = ((bar + 1) * count / BARS).max(start + 1).min(count);
+        for index in start..end {
+            *bucket = bucket.max(level(minima[index])).max(level(maxima[index]));
+        }
+    }
+    let rms = level(rms);
+    let fallback = rms.max(level(peak) * 0.3);
+    let use_buckets = buckets.iter().any(|bucket| *bucket > FLOOR.max(rms * 0.5));
+    // Display-only logarithmic gain: quiet speech is legible without turning
+    // silence into a fake waveform. Headroom follows the current signal level.
+    let ceiling = (fallback * 4.0).max(0.009);
     (0..BARS).map(move |bar| {
-        let index = bar * count / BARS;
-        let low = minima.get(index).copied().unwrap_or(0.0);
-        let high = maxima.get(index).copied().unwrap_or(0.0);
-        let range = f64::from(low.abs().max(high.abs())).clamp(0.0, 1.0);
-        let amplitude = (center - 1.0).max(0.0) * range;
-        let amplitude = amplitude.max(1.0);
+        let range = if use_buckets { buckets[bar] } else { fallback };
+        let fraction = ((range.max(FLOOR) / FLOOR).ln() / (ceiling / FLOOR).ln()).clamp(0.0, 1.0);
+        let amplitude = (center - 2.0)
+            .max(0.0)
+            .mul_add(fraction, 0.65)
+            .min((center - 1.5).max(0.0));
         (
             width * (bar as f64 + 0.5) / BARS as f64,
             (center - amplitude, center + amplitude),

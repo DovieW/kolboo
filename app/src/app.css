@@ -316,7 +316,8 @@ body {
 }
 
 .overlay-wave--processing .overlay-wave-base {
-	opacity: 0.2;
+	/* A visible silhouette even before the first pulse, or without animation. */
+	opacity: 0.62;
 }
 
 .overlay-wave-pulse {
@@ -339,14 +340,18 @@ body {
 		opacity: 0.28;
 	}
 	8% {
-		transform: scaleY(0.42);
-		opacity: 0.55;
+		transform: scaleY(0.70);
+		opacity: 0.8;
 	}
 }
 
-/* Keep this small processing/status indicator visible and animated even when
- * the desktop requests reduced motion (including Windows remote sessions).
- * This exception is specific to the loading wave, not other UI animations. */
+/* Keep slow, localized processing feedback on reduced-motion desktops,
+ * including Windows remote sessions. The base wave never depends on motion. */
+@media (prefers-reduced-motion: reduce) {
+	.overlay-wave-pulse {
+		animation-duration: 5s;
+	}
+}
 
 /* Hover-revealed preset controls (separate hover window).
 

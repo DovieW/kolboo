@@ -166,7 +166,7 @@ The release artifact, not a dev-server build, must pass and record:
 - microphone enumeration and recording;
 - X11 automatic paste; Wayland first-use approve/deny, repeated paste without re-prompt, app restart/token restoration, desktop revocation and clipboard fallback; repeat for normal dictation, Paste Last, Retry Last, and explicit text insertion;
 - shortcut registration behavior, including that F3 does not also trigger the focused application's action on Wayland;
-- recording-overlay mapping without moving focus away from the previously focused input;
+- recording-overlay mapping without moving focus, with transparent rounded corners and a legible waveform for quiet speech (display gain does not change captured audio);
 - secure-storage availability and failure messaging;
 - overlay visibility and monitor placement, including work-area bottom-center placement without drift across repeated recordings;
 - opt-in Sentry release/environment/platform tags without sensitive content;

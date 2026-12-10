@@ -51,7 +51,9 @@ export function BackendAudioWave({
 			width={168}
 			height={24}
 			viewBox="0 0 168 24"
-			aria-hidden="true"
+			aria-hidden={!processing}
+			role={processing ? "img" : undefined}
+			aria-label={processing ? "Processing recording" : undefined}
 			className={`overlay-wave${processing ? " overlay-wave--processing" : ""} ${className}`}
 			style={{ display: "block", fill: "var(--accent-primary, #22c55e)" }}
 		>
@@ -71,7 +73,7 @@ export function BackendAudioWave({
 							style={{
 								transformBox: "fill-box",
 								transformOrigin: "center",
-								transform: `scaleY(${processing ? 0.08 : Math.max(0.07, bars[index] as number)})`,
+								transform: `scaleY(${processing ? 0.16 + edgeDistance * 0.22 : Math.max(0.07, bars[index] as number)})`,
 								transition: "transform 180ms ease-out",
 							}}
 						/>

@@ -1,0 +1,54 @@
+#kolboo-recording-window {
+    background-color: transparent;
+    background-image: none;
+}
+
+#kolboo-recording-pill {
+    background-color: #0a0a0a;
+    border: 1px solid #343434;
+    border-radius: 24px;
+    color: #f3f4f6;
+}
+
+#kolboo-recording-primary, .kolboo-recording-action {
+    background-color: #222222;
+    background-image: none;
+    border: 1px solid #3c3c3c;
+    border-radius: 999px;
+    box-shadow: none;
+    color: #f3f4f6;
+    text-shadow: none;
+}
+
+#kolboo-recording-primary {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+    font-size: 13px;
+    color: #aeb4bf;
+}
+
+#kolboo-recording-primary.recording {
+    background-color: #442326;
+    border-color: #7b363b;
+    color: #ffdfe1;
+}
+
+#kolboo-recording-primary:hover, .kolboo-recording-action:hover {
+    background-color: #353535;
+}
+
+#kolboo-recording-primary.recording:hover {
+    background-color: #663036;
+}
+
+.kolboo-recording-action {
+    min-height: 22px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: bold;
+}
+
+.kolboo-recording-action:disabled { color: #9ca3af; }
+#kolboo-recording-status { color: #f3f4f6; font-size: 12px; }
+#kolboo-recording-spinner { color: #75b8ff; min-width: 18px; min-height: 18px; }
